@@ -679,6 +679,23 @@ test("a voice while the quiz awaits an ANSWER is not a recording", async () => {
   assert.equal(plan.task, undefined);
 });
 
+test("oral tap plan carries oralPhotoFirst: the paper photo goes before the quiz voice", async () => {
+  // 29 Nov 2026, user order: the photo FIRST, then the quiz voice.
+  // The /botcake handler sends the photo directly before the task
+  // runs when this flag is set; without it the task voice went out
+  // first and the photo rode the envelope (~17s later).
+  const parity = makeParity();
+  const plan = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(plan.oralPhotoFirst, true, "the admin oral-tap plan is flagged photo-first");
+  assert.equal(plan.task?.type, "oralquiz-word", "the quiz still starts in the same turn");
+  assert.ok(plan.attachments.some((a) => a.type === "image"), "the paper photo rides the plan");
+  // The paths with no quiz task carry no flag — there is no race.
+  const parity2 = makeParity();
+  const nonAdmin = await parity2.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(nonAdmin.oralPhotoFirst, undefined, "photo-only path (non-admin) has no flag");
+  assert.equal(nonAdmin.task, undefined);
+});
+
 test("a bare audio URL while a recording is awaited is downloaded like an attachment (Botcake shape)", async () => {
   const parity = makeParity();
   await parity.handleText(ADMIN_PSID, "/oralquiz");

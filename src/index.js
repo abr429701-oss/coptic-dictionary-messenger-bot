@@ -1668,6 +1668,31 @@ export default {
           action: "error",
         });
       }
+      // Oral tap (29 Nov 2026, user order: the paper photo FIRST,
+      // then the quiz voice): plan.task (the quiz voice) executes
+      // first in this handler, while the photo rides the envelope and
+      // the flow sends it ~17s later — so the voice beat the photo.
+      // Send the photo directly, awaited, before the task runs. On
+      // success drop it from plan.attachments so the envelope (built
+      // below) carries no image_url and the flow does not resend it.
+      // On failure the attachment stays and the flow path still
+      // delivers it late, as today. The caption text stays in
+      // plan.texts and rides the envelope as today. The webhook path
+      // is untouched: it sends attachments before tasks already, and
+      // ignores this flag.
+      if (plan?.oralPhotoFirst && Array.isArray(plan.attachments)) {
+        const photoAttachment = plan.attachments.find((a) => a?.type === "image" && a?.url);
+        if (photoAttachment) {
+          try {
+            const sent = await sendMessengerMessage(env, input.psid, messengerAttachmentMessage("image", photoAttachment.url), globalThis.fetch);
+            if (sent.ok) {
+              plan.attachments = plan.attachments.filter((a) => a !== photoAttachment);
+            }
+          } catch (error) {
+            console.error("Botcake oral photo send failed", error instanceof Error ? error.message : "unknown");
+          }
+        }
+      }
       if (plan?.task && typeof planFor.executeTask === "function") {
         try {
           await planFor.executeTask(plan.task, input.psid);
@@ -1763,6 +1788,40 @@ export default {
       // risks its timeout.
       if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished) && envelope.text && !isFirstEver) {
         try {
+          // Lesson open (29 Nov 2026, user order: video FIRST, then
+          // the choice list — L2: video, then summary, then choices):
+          // this direct send used to push the choice text immediately,
+          // while the video only went out in the awaited block below
+          // and the summary photo rode the flow (delayed) — so the
+          // text beat the video and the summary landed last. Send the
+          // plan's attachments in manifest order (video, then summary
+          // image) here, awaited, before the text. On success drop
+          // each sent attachment from plan.attachments (so the generic
+          // video block below finds none) and clear its envelope
+          // fields (so the flow does not resend it); on failure leave
+          // it for the existing fallback (generic video block / flow).
+          // Only lessonOpen plans carry media attachments, so other
+          // flagged plans are untouched by this loop.
+          if (plan?.lessonOpen && Array.isArray(plan.attachments)) {
+            for (const attachment of [...plan.attachments]) {
+              if (!attachment?.url || (attachment.type !== "video" && attachment.type !== "image")) continue;
+              try {
+                const sent = await sendMessengerMessage(env, input.psid, messengerAttachmentMessage(attachment.type, attachment.url), globalThis.fetch);
+                if (sent.ok) {
+                  plan.attachments = plan.attachments.filter((a) => a !== attachment);
+                  if (attachment.type === "video") {
+                    envelope.video_url = "";
+                    envelope.has_video = "no";
+                  } else {
+                    envelope.image_url = "";
+                    envelope.has_image = "no";
+                  }
+                }
+              } catch (error) {
+                console.error("Botcake lesson media send failed", error instanceof Error ? error.message : "unknown");
+              }
+            }
+          }
           let quickReplies = [];
           try {
             const parsed = envelope.quick_replies ? JSON.parse(envelope.quick_replies) : [];

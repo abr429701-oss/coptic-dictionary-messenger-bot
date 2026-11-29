@@ -1708,7 +1708,15 @@ export function createMessengerParity(deps = {}) {
           texts: [{ text: quizText ? `🗣 ورقة الشفوي — «${lesson.title}»\n\n${quizText}\n\n${hint}` : photo.texts[0].text }],
         });
       }
-      return withReplies({ ...photo, task: quizPlan.task });
+      // oralPhotoFirst: the /botcake handler sends the paper photo
+      // directly BEFORE the quiz voice task runs (29 Nov 2026, user
+      // order: photo first, then the voice) — without it the task
+      // voice goes out first and the photo rides the envelope, so the
+      // flow sends it ~17s later. The flag survives withReplies
+      // (it spreads the plan), like lessonOpen. The non-admin,
+      // no-words and quiz-answered-in-text paths carry no task, so
+      // they carry no flag — there is no race there.
+      return withReplies({ ...photo, task: quizPlan.task, oralPhotoFirst: true });
     }
     if (itemKey === "exercise") {
       const step = plan.steps.find((s) => s.key === "exercise");

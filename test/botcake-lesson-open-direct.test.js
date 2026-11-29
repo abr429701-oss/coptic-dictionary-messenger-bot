@@ -4,14 +4,15 @@
 // never sees the items to pick. Same dropped-reply bug as the word card,
 // the name welcome, the get-code reply and /copticname — the fifth face.
 // The Worker now sends the choice text directly too and clears the
-// envelope text so the flow sends nothing (no double); the video stays
-// in the envelope for the flow. A failed send leaves the text in the
-// envelope so the flow tries as a fallback. The lesson plan carries its
-// own quick replies (item choices + lesson nav), so they ride — never
-// the five fixed buttons. ORDER CAVEAT: the direct send runs before the
-// envelope returns, so the choice text lands BEFORE the video (the flow
-// sends the video ~17s later); deliberately not fixed with a long delay
-// (Botcake API timeout risk).
+// envelope text so the flow sends nothing (no double). Since 29 Nov
+// 2026 the video ALSO goes out directly, BEFORE the text (user order:
+// video first, then the choice list) — so the video leaves the
+// envelope too; the flow cannot send video anyway (its Video step
+// takes a static URL only, no variable). A failed send leaves the
+// media/text in the envelope so the flow (text) and the generic video
+// block (video) try as a fallback. The lesson plan carries its own
+// quick replies (item choices + lesson nav), so they ride — never
+// the five fixed buttons.
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
@@ -87,24 +88,29 @@ function directTextSends(calls) {
   return calls.filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string");
 }
 
-// Registered user opens a lesson: the choice text must go out directly
-// from the Worker and the envelope text must be cleared (no double),
-// while the video stays in the envelope for the flow.
-test("lesson open: choice text sent directly, envelope text cleared, video kept", async () => {
+// Registered user opens a lesson: the video must go out directly
+// BEFORE the choice text, and the envelope must be cleared (no
+// double) — the video and the text both leave the envelope.
+test("lesson open: video sent directly before the choice text, envelope cleared", async () => {
   const kv = fakeKv();
   kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, payload: "learn|lesson:m_learn_l1_03" }, kv, calls);
-  // The flow must have no text to send (no double) but still the video.
+  // The video left the envelope (sent directly, first) and the flow
+  // has nothing to send (no double).
+  assert.equal(envelope.video_url, "", "video_url cleared after the direct video send");
+  assert.equal(envelope.has_video, "no");
   assert.equal(envelope.text, "", "envelope text cleared after direct send");
   assert.equal(envelope.has_text, "no");
   assert.equal(envelope.quick_replies, "", "envelope quick replies cleared");
-  assert.ok(envelope.video_url, "video_url stays in the envelope for the flow");
-  assert.match(envelope.video_url, /r2\.dev\//u, "the lesson video");
-  // The Worker sent the choice text directly, with the lesson's own
-  // quick replies — never the five fixed navigation buttons.
+  // The Worker sent the video first, then the choice text directly,
+  // with the lesson's own quick replies — never the five fixed
+  // navigation buttons.
+  const videoIdx = calls.findIndex((c) => c.body?.message?.attachment?.type === "video");
   const direct = directTextSends(calls);
   assert.equal(direct.length, 1, "exactly one direct text send for the choice");
+  assert.ok(videoIdx >= 0, "the lesson video was sent directly");
+  assert.ok(videoIdx < calls.indexOf(direct[0]), "video before choice text");
   const choice = direct[0].body.message.text;
   assert.match(choice, /🎓 الدرس الاول/u, "choice carries the lesson title");
   assert.match(choice, /اختر:/u, "choice carries the اختر: header");
