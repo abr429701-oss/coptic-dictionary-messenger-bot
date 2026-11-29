@@ -430,11 +430,13 @@ export function lessonChoiceItems(lessonId, levels = LEARN_LEVELS) {
 }
 
 // The choice message shown after the video: the lesson title, "اختر:",
-// then one line per item (the full Telegram labels — the student taps
-// the matching quick reply, or types the label).
+// then one NUMBERED line per item (user order 2026-11-29: a number in
+// front of each item so the student can request it by sending the
+// number — the student taps the matching quick reply, types the label,
+// or sends its number).
 export function lessonChoiceText(lesson, items) {
   const lines = [`🎓 ${lesson?.title ?? ""}`, "اختر:"];
-  for (const item of items ?? []) lines.push(item.label);
+  for (const [i, item] of (items ?? []).entries()) lines.push(`${i + 1}. ${item.label}`);
   return lines.join("\n");
 }
 
@@ -4048,6 +4050,14 @@ export function createMessengerParity(deps = {}) {
       const list = state.menuList ?? null;
       if (list) {
         if (list.kind === "learn-nav") {
+          // Numbered lesson choice (user order 2026-11-29): a bare number
+          // inside a lesson picks the matching choice item (1 = first
+          // line under "اختر:"); anything else keeps the nav hint.
+          const choice = state.lastLessonId ? lessonChoiceItems(state.lastLessonId, learnLevels) : [];
+          const n = Number(folded);
+          if (n >= 1 && n <= choice.length) {
+            return sendLessonItem(senderId, state, choice[n - 1].key);
+          }
           return textPlan("أرسل «التالي» أو «السابق» للتنقل بين الدروس، أو «رجوع» للرجوع للمستوى.");
         }
         const n = Number(folded);

@@ -243,8 +243,8 @@ test("lessonChoiceItems: Telegram fixed order oral → exam → exercise, only i
   const { lesson } = findLesson("m_learn_l1_03");
   const text = lessonChoiceText(lesson, lessonChoiceItems("m_learn_l1_03"));
   assert.match(text, /^🎓 الدرس الاول\nاختر:\n/u);
-  assert.match(text, new RegExp(`^${LESSON_ORAL_BUTTON}$`, "mu"));
-  assert.match(text, new RegExp(`^${LESSON_EXAM_BUTTON}$`, "mu"));
+  assert.match(text, new RegExp(`^1\\. ${LESSON_ORAL_BUTTON}$`, "mu"));
+  assert.match(text, new RegExp(`^2\\. ${LESSON_EXAM_BUTTON}$`, "mu"));
   assert.doesNotMatch(text, new RegExp(LESSON_EXERCISE_BUTTON, "u"));
 });
 
@@ -314,6 +314,8 @@ test("lesson send: video only, then a choice message; oral photo / exam link wai
   assert.match(joined, /^🎓 الدرس الاول\nاختر:\n/um);
   assert.match(joined, /🗣 الشفوي/u);
   assert.match(joined, /📝 الامتحان الإلكتروني/u);
+  assert.match(joined, /^1\. 🗣 الشفوي$/um);
+  assert.match(joined, /^2\. 📝 الامتحان الإلكتروني$/um);
   assert.doesNotMatch(joined, /التدريب/u);
   // No exam link at open — it goes out when the student taps the exam.
   assert.ok(!plan.texts.some((t) => /docs\.google\.com\/forms\/d\//u.test(t.text)), "no exam link at open");
@@ -330,6 +332,20 @@ test("lesson send: video only, then a choice message; oral photo / exam link wai
   );
   // The exam quick-reply title drops its emoji (Meta's 20-char cap).
   assert.equal(last.quickReplies.find((q) => q.payload.startsWith("learn|item:exam")).title, "الامتحان الإلكتروني");
+});
+
+test("lesson numbers: a bare number inside a lesson picks the matching choice item", async () => {
+  const parity = makeParity();
+  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
+  const oral = await parity.handleText(USER_PSID, "1");
+  assert.ok(oral.attachments?.some((a) => a.type === "image"), "1 opens the oral paper");
+  const exam = await parity.handleText(USER_PSID, "2");
+  assert.ok(exam.texts.some((t) => /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u.test(t.text)), "2 opens the exam link");
+  const out = await parity.handleText(USER_PSID, "3");
+  assert.match(out.texts[0].text, /التالي.*السابق/u, "3 is out of range — nav hint, not an item");
+  // Arabic-Indic digits pick the same way.
+  const arabic = await parity.handleText(USER_PSID, "١");
+  assert.ok(arabic.attachments?.some((a) => a.type === "image"), "١ picks the oral paper too");
 });
 
 test("lesson send: L2 lesson opens with video + summary photo, then a choice (exam / exercise)", async () => {
