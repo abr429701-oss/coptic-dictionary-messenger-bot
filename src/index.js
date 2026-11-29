@@ -1611,18 +1611,23 @@ export default {
         if (rawBotcakeText.length > 100 && !/^https?:\/\/\S+$/u.test(rawBotcakeText.trim())) {
           // Shape only (never the text or the URL): the extracted URL's
           // host + extension + length show whether the extraction cut
-          // the URL short.
+          // the URL short. The "oe" query param is the CDN expiry
+          // timestamp (not a secret) — logging it tells whether the
+          // blob carries a STALE url: "Bad URL timestamp" on every
+          // attempt fits an expired oe from an old voice.
           let audioHost = "";
           let audioExt = "";
+          let audioOe = "";
           if (extractedAudioUrl) {
             try {
               const parsedUrl = new URL(extractedAudioUrl);
               audioHost = parsedUrl.hostname;
               const extMatch = /\.([A-Za-z0-9]+)(?:[?#]|$)/u.exec(parsedUrl.pathname);
               audioExt = extMatch ? extMatch[1].toLowerCase() : "";
+              audioOe = parsedUrl.searchParams.get("oe") ?? "";
             } catch { /* keep the shape fields empty */ }
           }
-          console.log("botcake audio extract", JSON.stringify({ textLen: rawBotcakeText.length, embeddedAudioUrl: Boolean(extractedAudioUrl), audioHost, audioExt, audioUrlLen: extractedAudioUrl ? extractedAudioUrl.length : 0 }));
+          console.log("botcake audio extract", JSON.stringify({ textLen: rawBotcakeText.length, embeddedAudioUrl: Boolean(extractedAudioUrl), audioHost, audioExt, audioUrlLen: extractedAudioUrl ? extractedAudioUrl.length : 0, audioOe }));
         }
         const audioText = extractedAudioUrl ?? text;
         const turnKind = input.payload ? "payload" : (extractedAudioUrl ? "audio" : botcakeTextTurnKind(text));
