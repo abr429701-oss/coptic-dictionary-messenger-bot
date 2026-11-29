@@ -1765,8 +1765,17 @@ export default {
       // last word's recording the final score text rides the envelope,
       // the flow drops it, and the student sees nothing even though the
       // grade lands in the Sheet — so the quiz-finish plan
-      // (quizFinished) rides the direct send too. Sending the text
-      // directly too makes all six complete. On success the envelope text is cleared so the flow
+      // (quizFinished) rides the direct send too. Same bug, seventh
+      // face (29 Nov 2026): answering "1"/"2"/"3" in the quiz gets the
+      // ✅/❌ feedback + record prompt only in the envelope, the flow
+      // drops it, and the typed number looks dead while the button tap
+      // works — so the quiz-answer plan (quizAnswer) rides the direct
+      // send too. Same bug, eighth face (29 Nov 2026): every oral-tap
+      // path's photo + caption ride the envelope, the flow drops them,
+      // and typing "1" for الشفوي on an already-finished lesson shows
+      // nothing at all — so the oral-tap plan (oralPhotoFirst) rides
+      // the direct send too (photo first, then the caption text).
+      // Sending the text directly too makes all eight complete. On success the envelope text is cleared so the flow
       // sends nothing (no double); a chunk that fails to send stays in
       // the envelope so the flow tries it as a fallback. Skipped for
       // first-ever users (the direct send above already delivered their
@@ -1786,7 +1795,7 @@ export default {
       // (the flow sends the video ~17s later). Deliberately not fixed
       // with a long delay here — holding the Botcake API call open
       // risks its timeout.
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished) && envelope.text && !isFirstEver) {
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst) && envelope.text && !isFirstEver) {
         try {
           // Lesson open (29 Nov 2026, user order: video FIRST, then
           // the choice list — L2: video, then summary, then choices):

@@ -660,6 +660,7 @@ test("a recording that fails validation is rejected and the wait stays open", as
   await parity.handleText(ADMIN_PSID, "/oralquiz");
   const start = await parity.handleText(ADMIN_PSID, "٢"); // correct for word 0 — either way the record prompt follows
   assert.match(planTexts(start), /انطق كلمة/);
+  assert.equal(start.quizAnswer, true, "the answer feedback rides the Botcake direct send (live 29 Nov 2026: typing the number looked dead while the button tap worked)");
   const rejected = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/short.mp4" } });
   assert.match(planTexts(rejected), /التسجيل قصير جدًا/);
   assert.equal(rejected.task, undefined, "no advance on a rejected recording");
@@ -683,16 +684,21 @@ test("oral tap plan carries oralPhotoFirst: the paper photo goes before the quiz
   // 29 Nov 2026, user order: the photo FIRST, then the quiz voice.
   // The /botcake handler sends the photo directly before the task
   // runs when this flag is set; without it the task voice went out
-  // first and the photo rode the envelope (~17s later).
+  // first and the photo rode the envelope (~17s later). EVERY oral
+  // path carries it (the caption rides the direct send too), because
+  // the envelope drops the photo + caption on the no-task paths as
+  // well — live 29 Nov 2026, typing "1" for الشفوي on an
+  // already-finished lesson showed nothing at all.
   const parity = makeParity();
   const plan = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
   assert.equal(plan.oralPhotoFirst, true, "the admin oral-tap plan is flagged photo-first");
   assert.equal(plan.task?.type, "oralquiz-word", "the quiz still starts in the same turn");
   assert.ok(plan.attachments.some((a) => a.type === "image"), "the paper photo rides the plan");
-  // The paths with no quiz task carry no flag — there is no race.
+  // The photo-only path (non-admin) carries the flag too — its photo
+  // + caption ride the direct send, not the envelope.
   const parity2 = makeParity();
   const nonAdmin = await parity2.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
-  assert.equal(nonAdmin.oralPhotoFirst, undefined, "photo-only path (non-admin) has no flag");
+  assert.equal(nonAdmin.oralPhotoFirst, true, "photo-only path (non-admin) is flagged too");
   assert.equal(nonAdmin.task, undefined);
 });
 

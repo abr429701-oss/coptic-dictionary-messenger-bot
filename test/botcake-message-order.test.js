@@ -144,9 +144,31 @@ test("oral tap: paper photo before the quiz voice, photo out of the envelope", a
   const { envelope } = await postBotcake({ psid: PSID, payload: "learn|item:oral:m_learn_l1_03" }, kv, calls);
   const photoIdx = sendIndex(calls, isImageSend);
   const audioIdx = sendIndex(calls, isAudioUpload);
+  const captionIdx = sendIndex(calls, (c) => typeof c.body?.message?.text === "string" && c.body.message.text.includes("ورقة الشفوي"));
   assert.ok(photoIdx >= 0, "the oral paper photo was sent directly");
   assert.ok(audioIdx >= 0, "the quiz voice was sent (task)");
+  assert.ok(captionIdx >= 0, "the caption text was sent directly too (oralPhotoFirst rides the direct send — live 29 Nov 2026: the envelope dropped it)");
   assert.ok(photoIdx < audioIdx, "photo before quiz voice");
+  assert.ok(photoIdx < captionIdx, "photo before caption");
   assert.equal(envelope.image_url, "", "the photo left the envelope (no double send from the flow)");
-  assert.match(envelope.text ?? "", /ورقة الشفوي/, "the caption still rides the envelope as today");
+  assert.equal(envelope.text, "", "the caption left the envelope (no double send from the flow)");
+});
+
+// Quiz answer by typed number (live 29 Nov 2026): the button tap
+// worked, but typing "1" as the answer showed nothing — the ✅/❌
+// feedback + record prompt rode the envelope and the flow dropped it.
+// The answer plan (quizAnswer) now rides the direct send too.
+test("quiz answer (typed 1): feedback + record prompt sent directly, envelope cleared", async () => {
+  const kv = fakeKv();
+  seedReturningUser(kv);
+  seedQuizLessonsCache(kv);
+  const calls = [];
+  // Start the quiz (oral tap), then answer with the typed number.
+  await postBotcake({ psid: PSID, payload: "learn|item:oral:m_learn_l1_03" }, kv, calls);
+  calls.length = 0;
+  const { envelope } = await postBotcake({ psid: PSID, text: "1" }, kv, calls);
+  const feedbackIdx = sendIndex(calls, (c) => typeof c.body?.message?.text === "string" && c.body.message.text.includes("غلط"));
+  assert.ok(feedbackIdx >= 0, "the answer feedback was sent directly (not the envelope)");
+  assert.match(calls[feedbackIdx].body.message.text, /انطق كلمة/, "the record prompt rides the same direct text");
+  assert.equal(envelope.text, "", "the feedback left the envelope (no double send from the flow)");
 });

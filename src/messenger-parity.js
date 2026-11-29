@@ -1683,7 +1683,7 @@ export function createMessengerParity(deps = {}) {
         voiceUrl: null,
         attachments: [{ type: "image", url: step.url, caption: lesson.title }],
       };
-      if (!isAdmin(senderId)) return withReplies(photo);
+      if (!isAdmin(senderId)) return withReplies({ ...photo, oralPhotoFirst: true });
       // Tap-time check, FRESH via listQuizLessonsForLesson (a cached
       // list can prove presence, never absence): the lesson must be on
       // the list before the quiz starts. A FRESH list without the
@@ -1694,6 +1694,7 @@ export function createMessengerParity(deps = {}) {
         const noDataText = fresh ? ORAL_QUIZ_NO_WORDS_TEXT : ORAL_QUIZ_UNAVAILABLE_TEXT;
         return withReplies({
           ...photo,
+          oralPhotoFirst: true,
           texts: [{ text: `🗣 ورقة الشفوي — «${lesson.title}»\n\n${noDataText}\n\n${hint}` }],
         });
       }
@@ -1705,6 +1706,7 @@ export function createMessengerParity(deps = {}) {
         const quizText = (quizPlan?.texts ?? []).map((t) => t.text).join("\n").trim();
         return withReplies({
           ...photo,
+          oralPhotoFirst: true,
           texts: [{ text: quizText ? `🗣 ورقة الشفوي — «${lesson.title}»\n\n${quizText}\n\n${hint}` : photo.texts[0].text }],
         });
       }
@@ -1713,9 +1715,12 @@ export function createMessengerParity(deps = {}) {
       // order: photo first, then the voice) — without it the task
       // voice goes out first and the photo rides the envelope, so the
       // flow sends it ~17s later. The flag survives withReplies
-      // (it spreads the plan), like lessonOpen. The non-admin,
-      // no-words and quiz-answered-in-text paths carry no task, so
-      // they carry no flag — there is no race there.
+      // (it spreads the plan), like lessonOpen. EVERY oral-tap path
+      // carries it (success, non-admin, no-words, quiz-answered-in-
+      // text): the photo + caption ride the direct send on all of
+      // them, because the envelope drops them too — live 29 Nov 2026,
+      // typing "1" for الشفوي on an already-finished lesson showed
+      // nothing at all.
       return withReplies({ ...photo, task: quizPlan.task, oralPhotoFirst: true });
     }
     if (itemKey === "exercise") {
@@ -1878,13 +1883,18 @@ export function createMessengerParity(deps = {}) {
   async function handleOralQuizAnswer(senderId, state, text) {
     const quizState = state.oralQuiz;
     const chosen = parseQuizAnswer(text);
-    if (chosen == null) return textPlan(quizAnswerReaskText());
+    // quizAnswer: the feedback (+ record prompt) rides the Botcake
+    // direct send — it used to sit in the envelope, the flow dropped
+    // it, and the student saw nothing after answering "1"/"2"/"3"
+    // (live 29 Nov 2026: the button tap worked, the typed number did
+    // not). Same dropped-reply bug as the quiz finish.
+    if (chosen == null) return { ...textPlan(quizAnswerReaskText()), quizAnswer: true };
     const word = quizState.words[quizState.wordIndex]?.word ?? "";
     const correctSlot = quizState.correctSlot ?? quizState.words[quizState.wordIndex]?.correctSlot ?? 0;
     const marks = [...(quizState.marks ?? [])];
     marks[quizState.wordIndex] = { answer: chosen === correctSlot ? 1 : 0, record: 0 };
     await commit(senderId, state, { oralQuiz: { ...quizState, marks, awaiting: "record" } });
-    return textPlan(quizAnswerFeedbackText(word, chosen, correctSlot));
+    return { ...textPlan(quizAnswerFeedbackText(word, chosen, correctSlot)), quizAnswer: true };
   }
 
   // One validated recording: mark it, save the shared progress + post
