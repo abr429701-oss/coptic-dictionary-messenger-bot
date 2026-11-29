@@ -65,6 +65,9 @@ export const RECORDED_AUDIO_BASE_URL_DEFAULT =
 export const MAX_RECORD_BYTES = 10 * 1024 * 1024;
 // Downloading the admin's attachment must not stall the webhook.
 export const RECORD_AUDIO_TIMEOUT_MS = 15000;
+// Browser User-Agent for downloading Messenger audio: cdn.fbsbx.com
+// returns 403 to the Worker's default fetch (live 29 Nov 2026).
+export const QUIZ_AUDIO_DOWNLOAD_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 const MIME_TO_EXT = {
   "audio/mpeg": "mp3",

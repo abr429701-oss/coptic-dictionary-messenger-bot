@@ -119,6 +119,7 @@ import {
   RECORDED_R2_PREFIX,
   MAX_RECORD_BYTES,
   RECORD_AUDIO_TIMEOUT_MS,
+  QUIZ_AUDIO_DOWNLOAD_UA,
   cleanMimeType,
   recordedFileName,
   recordPrompt,
@@ -1481,7 +1482,7 @@ export function createMessengerParity(deps = {}) {
     let bytes = null;
     let contentType = "";
     try {
-      const res = await (fetchImpl ?? globalThis.fetch)(url, { signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
+      const res = await (fetchImpl ?? globalThis.fetch)(url, { headers: { "User-Agent": QUIZ_AUDIO_DOWNLOAD_UA, Accept: "audio/*,*/*;q=0.9" }, signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
       if (!res.ok) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
       contentType = res.headers?.get?.("content-type") ?? "";
       const buf = await res.arrayBuffer();
@@ -1959,10 +1960,13 @@ export function createMessengerParity(deps = {}) {
   // Download a quiz recording (webhook audio attachment or a bare
   // audio URL). Null on any failure — the caller re-asks. The failure
   // reason is logged (status / error name only, never the URL) so a
-  // live download failure can be diagnosed from the tail.
+  // live download failure can be diagnosed from the tail. Live 29 Nov
+  // 2026: cdn.fbsbx.com returns 403 to the Worker's default fetch, so
+  // the download carries a browser User-Agent (the OCR image download
+  // from fbcdn.net works without one, but the fbsbx audio host does not).
   async function downloadQuizRecording(url) {
     try {
-      const res = await (fetchImpl ?? globalThis.fetch)(url, { signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
+      const res = await (fetchImpl ?? globalThis.fetch)(url, { headers: { "User-Agent": QUIZ_AUDIO_DOWNLOAD_UA, Accept: "audio/*,*/*;q=0.9" }, signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
       if (!res?.ok) {
         console.error("Messenger quiz recording download failed", JSON.stringify({ status: res?.status ?? null }));
         return null;
