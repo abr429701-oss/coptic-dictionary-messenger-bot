@@ -1964,11 +1964,16 @@ export function createMessengerParity(deps = {}) {
   // 2026: cdn.fbsbx.com returns 403 to the Worker's default fetch, so
   // the download carries a browser User-Agent (the OCR image download
   // from fbcdn.net works without one, but the fbsbx audio host does not).
+  // The 403 body is logged (first 200 chars — Meta's generic error
+  // page, no user content) so a bad signature (truncated URL) can be
+  // told apart from an IP block.
   async function downloadQuizRecording(url) {
     try {
       const res = await (fetchImpl ?? globalThis.fetch)(url, { headers: { "User-Agent": QUIZ_AUDIO_DOWNLOAD_UA, Accept: "audio/*,*/*;q=0.9" }, signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
       if (!res?.ok) {
-        console.error("Messenger quiz recording download failed", JSON.stringify({ status: res?.status ?? null }));
+        let body = "";
+        try { body = (await res.text()).slice(0, 200); } catch { /* keep empty */ }
+        console.error("Messenger quiz recording download failed", JSON.stringify({ status: res?.status ?? null, body }));
         return null;
       }
       const buf = await res.arrayBuffer();
