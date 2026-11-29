@@ -108,16 +108,17 @@ test("lesson open: video sent directly before the choice text, envelope cleared"
   // navigation buttons.
   const videoIdx = calls.findIndex((c) => c.body?.message?.attachment?.type === "video");
   const direct = directTextSends(calls);
-  assert.equal(direct.length, 1, "exactly one direct text send for the choice");
+  assert.equal(direct.length, 2, "exactly two direct text sends: the loading line, then the choice");
+  assert.match(direct[0].body.message.text, /جارٍ تحميل الفيديو/, "the loading line goes first");
   assert.ok(videoIdx >= 0, "the lesson video was sent directly");
-  assert.ok(videoIdx < calls.indexOf(direct[0]), "video before choice text");
-  const choice = direct[0].body.message.text;
+  assert.ok(videoIdx < calls.indexOf(direct[1]), "video before choice text");
+  const choice = direct[1].body.message.text;
   assert.match(choice, /🎓 الدرس الاول/u, "choice carries the lesson title");
   assert.match(choice, /اختر:/u, "choice carries the اختر: header");
   assert.match(choice, /^1\. 🗣 الشفوي$/mu, "choice numbers the oral item");
   assert.match(choice, /^2\. 📝 الامتحان الإلكتروني$/mu, "choice numbers the exam item");
   assert.match(choice, /التالي/u, "choice carries the nav hint");
-  const replies = direct[0].body.message.quick_replies ?? [];
+  const replies = direct[1].body.message.quick_replies ?? [];
   assert.ok(replies.some((q) => q.payload === "learn|item:oral:m_learn_l1_03"), "oral item quick reply rides");
   assert.ok(replies.some((q) => q.payload === "learn|item:exam:m_learn_l1_03"), "exam item quick reply rides");
   assert.notDeepEqual(
@@ -145,5 +146,5 @@ test("lesson open, failed direct send: text stays in the envelope", async () => 
   assert.notEqual(envelope.quick_replies, "", "quick replies stay for the fallback");
   assert.ok(envelope.video_url, "video_url stays in the envelope for the flow");
   const direct = directTextSends(calls);
-  assert.equal(direct.length, 1, "exactly one direct text send attempted");
+  assert.equal(direct.length, 2, "exactly two direct text sends attempted: the loading line, then the choice");
 });

@@ -1812,6 +1812,19 @@ export default {
           // Only lessonOpen plans carry media attachments, so other
           // flagged plans are untouched by this loop.
           if (plan?.lessonOpen && Array.isArray(plan.attachments)) {
+            // Loading line first (30 Nov 2026, user approved): the
+            // video takes ~15s for Meta to fetch + process (measured
+            // live: 14.5s), and with video-first order the student
+            // otherwise stares at silence until the video lands. This
+            // short line goes out instantly, then the video, then the
+            // choice list. It is sent directly only (never in the
+            // envelope), and a failed send is ignored — the video
+            // still goes.
+            try {
+              await sendMessengerMessage(env, input.psid, { text: "⏳ جارٍ تحميل الفيديو..." }, globalThis.fetch);
+            } catch (error) {
+              console.error("Botcake lesson loading line failed", error instanceof Error ? error.message : "unknown");
+            }
             for (const attachment of [...plan.attachments]) {
               if (!attachment?.url || (attachment.type !== "video" && attachment.type !== "image")) continue;
               try {
