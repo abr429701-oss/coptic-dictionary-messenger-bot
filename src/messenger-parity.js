@@ -115,6 +115,19 @@ import {
 } from "./oral-quiz.js";
 import { buildShafawyGrade } from "./shafawy-sheet.js";
 import {
+  ORAL_RECORD_BUTTON,
+  findOralLesson,
+  lessonHasOral,
+  oralRecordChoiceText,
+  oralPromptText,
+  oralAcceptedText,
+  oralRejectedText,
+  ORAL_ALREADY_TEXT,
+  ORAL_CANCEL_TEXT,
+  ORAL_NO_LESSON_TEXT,
+  ORAL_LESSON_HAS_NO_ORAL_TEXT,
+} from "./oral-attendance.js";
+import {
   RECORDED_OVERLAY_KEY,
   RECORDED_R2_PREFIX,
   MAX_RECORD_BYTES,
@@ -367,10 +380,14 @@ export function lessonNavHint(lessonId, levels = LEARN_LEVELS) {
 }
 
 // The send plan for one lesson, in manifest order: video, then photo
-// (oral/summary), then exercise text, then the exam (gated — the exam
-// step carries the form id; the handler turns it into a "send your code"
-// prompt). Media steps carry the R2 (or wired) URL. Returns null when
-// the lesson is unknown or a media item has no usable URL.
+// (oral/summary), then exercise text, then the exam (the exam step
+// carries the form id; the handler turns it into the direct link,
+// Telegram parity — no code prompt). Media steps carry the R2 (or wired)
+// URL. Every step carries its manifest `key` ("video" / "oral" /
+// "summary" / "exercise" / "exam") so the handler can send items on
+// demand (user order 2026-11-29): video + summary go out at lesson
+// open, oral / exam / exercise only when the student picks them.
+// Returns null when the lesson is unknown or a media item has no usable URL.
 export function lessonPlan(lessonId, { levels = LEARN_LEVELS, mediaUrlFor = defaultMediaUrlFor } = {}) {
   const { lesson, level } = findLesson(lessonId, levels);
   if (!lesson || !level) return null;
@@ -379,19 +396,46 @@ export function lessonPlan(lessonId, { levels = LEARN_LEVELS, mediaUrlFor = defa
     if (item.kind === "video" || item.kind === "photo") {
       const url = mediaUrlFor(item.driveId, item.kind);
       if (!url) return null;
-      steps.push({ type: "media", kind: item.kind, driveId: item.driveId, url, caption: lesson.title });
+      steps.push({ type: "media", kind: item.kind, driveId: item.driveId, url, caption: lesson.title, key: item.key });
     } else if (item.kind === "text") {
       const text = String(item.text ?? "").trim();
-      if (text) steps.push({ type: "text", text });
+      if (text) steps.push({ type: "text", text, key: item.key });
     } else if (item.kind === "url") {
       const m = String(item.url ?? "").match(/\/forms\/d\/([a-zA-Z0-9-_]+)/);
       if (!m) return null;
-      steps.push({ type: "exam", formId: m[1], examUrl: String(item.url) });
+      steps.push({ type: "exam", formId: m[1], examUrl: String(item.url), key: item.key });
     } else {
       return null;
     }
   }
   return steps.length ? { lesson, level, steps } : null;
+}
+
+// On-demand lesson items (user order 2026-11-29, Telegram's fixed order):
+// the oral paper, the exam link and the exercise — the items the student
+// picks from the choice message after the video. The summary photo is NOT
+// a choice: it goes out at lesson open, like the video. Returns
+// [{ key, label }] in Telegram's order (oral, exam, exercise).
+export const LESSON_ORAL_BUTTON = "🗣 الشفوي";
+export const LESSON_EXAM_BUTTON = "📝 الامتحان الإلكتروني";
+export const LESSON_EXERCISE_BUTTON = "📝 التدريب";
+export function lessonChoiceItems(lessonId, levels = LEARN_LEVELS) {
+  const { lesson } = findLesson(lessonId, levels);
+  if (!lesson) return [];
+  const items = [];
+  if (lesson.items?.some((item) => item?.key === "oral")) items.push({ key: "oral", label: LESSON_ORAL_BUTTON });
+  if (lesson.items?.some((item) => item?.key === "exam")) items.push({ key: "exam", label: LESSON_EXAM_BUTTON });
+  if (lesson.items?.some((item) => item?.key === "exercise")) items.push({ key: "exercise", label: LESSON_EXERCISE_BUTTON });
+  return items;
+}
+
+// The choice message shown after the video: the lesson title, "اختر:",
+// then one line per item (the full Telegram labels — the student taps
+// the matching quick reply, or types the label).
+export function lessonChoiceText(lesson, items) {
+  const lines = [`🎓 ${lesson?.title ?? ""}`, "اختر:"];
+  for (const item of items ?? []) lines.push(item.label);
+  return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1267,7 +1311,7 @@ export function createMessengerParity(deps = {}) {
     examAwaiting: undefined, copticNameAwaiting: undefined,
     pendingBroadcast: undefined, pendingConfirm: undefined, menuList: undefined,
     recordState: undefined, recordPick: undefined, scheduleFlow: undefined,
-    oralQuiz: undefined,
+    oralQuiz: undefined, oralAwaiting: undefined,
   };
 
   // Shared get-code registry call options (28 Nov 2026): the Telegram
@@ -1390,6 +1434,25 @@ export function createMessengerParity(deps = {}) {
   // a recording turn.
   async function handleAudio(senderId, attachment) {
     const state = await load(senderId);
+    // Oral attendance (إثبات حضور الشفوي, 2026-11-29) — admin-only trial:
+    // a voice while the admin waits to record the شفوي IS the attendance
+    // recording — download it and validate it by bytes (the shared
+    // handleOralAttendanceBytes). The recording is never kept. A
+    // non-admin's stale wait is dropped silently (state cleared, then
+    // the usual non-admin silence).
+    if (state.oralAwaiting) {
+      if (!isAdmin(senderId)) {
+        await commit(senderId, state, { oralAwaiting: undefined });
+        return emptyPlan();
+      }
+      const audioUrl = attachment?.type === "audio" ? attachment?.payload?.url : null;
+      if (!audioUrl || typeof audioUrl !== "string") {
+        return textPlan("⚠️ لم يصل أي ملف صوتي. أرسل التسجيل كرسالة صوتية.");
+      }
+      const bytes = await downloadQuizRecording(audioUrl);
+      if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
+      return handleOralAttendanceBytes(senderId, state, bytes);
+    }
     // Oral quiz recording (admin-only trial): a voice while the quiz
     // awaits a recording — checked before the /record flow, which owns
     // every other voice. A non-admin's stale quiz wait is dropped
@@ -1504,42 +1567,25 @@ export function createMessengerParity(deps = {}) {
     return withQuickRepliesOnLast(plan, MAIN_MENU_ITEMS);
   }
 
-  async function sendLesson(senderId, state, lessonId) {
-    const plan = lessonPlan(lessonId, { levels: learnLevels, mediaUrlFor });
-    if (!plan) return textPlan("⚠️ هذا الدرس ليس جاهزًا بعد — جرّب لاحقًا أو أبلغ الإدارة.");
-    const { lesson, level } = plan;
-    const texts = [];
-    const attachments = [];
-    let exam = null;
-    for (const step of plan.steps) {
-      if (step.type === "media") {
-        attachments.push({
-          type: step.kind === "video" ? "video" : "image",
-          url: step.url,
-          caption: step.caption,
-        });
-      } else if (step.type === "text") {
-        texts.push({ text: step.text });
-      } else if (step.type === "exam") {
-        exam = step;
-      }
+  // Quick replies for one lesson-view turn: the on-demand item choices
+  // first, then the lesson nav, then (admin-only) the quiz entry. The
+  // Botcake envelope carries only ONE quick-reply set per turn (the last
+  // text's), so every lesson-view turn — lesson open and every item tap
+  // — carries this full set, like Telegram re-attaching the whole
+  // keyboard. The exam title drops its emoji (Meta's 20-char quick
+  // reply cap truncates it); the payload still carries the full item.
+  async function lessonViewQuickReplies(senderId, lesson, { items = [], record = false } = {}) {
+    const lessonId = lesson?.id;
+    const replies = [];
+    for (const item of items ?? []) {
+      if (item.key === "oral") replies.push({ title: "🗣 الشفوي", payload: `learn|item:oral:${lessonId}` });
+      else if (item.key === "exam") replies.push({ title: "الامتحان الإلكتروني", payload: `learn|item:exam:${lessonId}` });
+      else if (item.key === "exercise") replies.push({ title: "📝 التدريب", payload: `learn|item:exercise:${lessonId}` });
     }
-    if (exam) {
-      texts.push({ text: "📝 الامتحان الإلكتروني\nأرسل رقمك الكودي لفتح الامتحان." });
-    }
-    // Nav hint + nav quick replies live on the LAST text of the turn —
-    // never followed by another message, so they stay in the composer.
-    const hint = lessonNavHint(lessonId, learnLevels);
-    if (texts.length) {
-      const last = texts[texts.length - 1];
-      texts[texts.length - 1] = { ...last, text: `${last.text}\n\n${hint}` };
-    } else {
-      texts.push({ text: `🎓 ${lesson.title}\n\n${hint}` });
-    }
+    if (record) replies.push({ title: ORAL_RECORD_BUTTON, payload: `learn|item:record:${lessonId}` });
     const { index, total } = lessonIndex(lessonId, learnLevels);
-    const navItems = [];
-    if (index > 0) navItems.push({ title: "⏮ السابق", payload: `learn|prev:${lessonId}` });
-    if (index >= 0 && index < total - 1) navItems.push({ title: "التالي ⏭", payload: `learn|next:${lessonId}` });
+    if (index > 0) replies.push({ title: "⏮ السابق", payload: `learn|prev:${lessonId}` });
+    if (index >= 0 && index < total - 1) replies.push({ title: "التالي ⏭", payload: `learn|next:${lessonId}` });
     // Oral quiz entry (admin-only trial, 2026-11-29; user order 29 Nov):
     // ONLY here, inside the lesson view — never in the level menu.
     // A quick reply alongside the lesson's nav, only when the live
@@ -1553,15 +1599,50 @@ export function createMessengerParity(deps = {}) {
     if (isAdmin(senderId)) {
       const quizLessons = await listQuizLessonsForLesson(lessonId);
       if (Array.isArray(quizLessons) && quizLessons.some((l) => l.lessonId === lessonId)) {
-        navItems.push({ title: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lessonId}` });
+        replies.push({ title: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lessonId}` });
       }
     }
-    navItems.push({ title: "🔙 رجوع", payload: `learn|back:${level.id}` });
-    navItems.push({ title: "🏠 الرئيسية", payload: "learn|home" });
+    const level = lessonId ? findLesson(lessonId, learnLevels).level : null;
+    replies.push({ title: "🔙 رجوع", payload: `learn|back:${level?.id ?? "m_learn_l1"}` });
+    replies.push({ title: "🏠 الرئيسية", payload: "learn|home" });
+    return replies;
+  }
+
+  async function sendLesson(senderId, state, lessonId) {
+    const plan = lessonPlan(lessonId, { levels: learnLevels, mediaUrlFor });
+    if (!plan) return textPlan("⚠️ هذا الدرس ليس جاهزًا بعد — جرّب لاحقًا أو أبلغ الإدارة.");
+    const { lesson, level } = plan;
+    const texts = [];
+    const attachments = [];
+    for (const step of plan.steps) {
+      // Video + summary photo go out at open; the oral photo, the exam
+      // link and the exercise text wait for the student's pick.
+      if (step.type === "media" && (step.key === "video" || step.key === "summary")) {
+        attachments.push({
+          type: step.kind === "video" ? "video" : "image",
+          url: step.url,
+          caption: step.caption,
+        });
+      }
+    }
+    const choice = lessonChoiceItems(lessonId, learnLevels);
+    if (choice.length) {
+      texts.push({ text: lessonChoiceText(lesson, choice) });
+    }
+    // Nav hint + nav quick replies live on the LAST text of the turn —
+    // never followed by another message, so they stay in the composer.
+    const hint = lessonNavHint(lessonId, learnLevels);
+    if (texts.length) {
+      const last = texts[texts.length - 1];
+      texts[texts.length - 1] = { ...last, text: `${last.text}\n\n${hint}` };
+    } else {
+      texts.push({ text: `🎓 ${lesson.title}\n\n${hint}` });
+    }
+    const navItems = await lessonViewQuickReplies(senderId, lesson, { items: choice });
     await commit(senderId, state, {
       lastLessonId: lessonId,
       lastLevelId: level.id,
-      examAwaiting: exam ? { formId: exam.formId, examUrl: exam.examUrl, lessonId } : undefined,
+      examAwaiting: undefined,
       certAwaiting: undefined, getcodeStep: undefined, getcodeName: undefined,
       getcodePhone: undefined,
       getcodeScreenshotAwaiting: undefined,
@@ -1570,6 +1651,103 @@ export function createMessengerParity(deps = {}) {
     });
     const out = { texts, voiceUrl: null, attachments };
     return withQuickRepliesOnLast(out, navItems);
+  }
+
+  // One on-demand lesson item (user order 2026-11-29): the student
+  // picked it from the lesson's choice message (quick reply) or typed
+  // its exact label. Resolves the lesson from the open lesson view
+  // (lastLessonId), exactly like Telegram. Item taps leave the
+  // cert/get-code/name waits — but NOT the oral-attendance wait or the
+  // quiz, so the admin can view the paper while a recording wait is
+  // open. The exam link goes out directly (no code prompt — the Form
+  // itself asks for the code). The oral photo carries a "🎙 سجّل الشفوي"
+  // quick reply under it.
+  async function sendLessonItem(senderId, state, itemKey, lessonId = null) {
+    const openId = state.lastLessonId ?? lessonId;
+    const { lesson } = openId ? findLesson(openId, learnLevels) : { lesson: null };
+    if (!lesson) return textPlan("افتح درس الأول من القائمة، وبعدين اضغط الزر.");
+    await commit(senderId, state, {
+      certAwaiting: undefined, getcodeStep: undefined, getcodeName: undefined,
+      getcodePhone: undefined, getcodeScreenshotAwaiting: undefined,
+      examAwaiting: undefined, copticNameAwaiting: undefined,
+    });
+    const plan = lessonPlan(openId, { levels: learnLevels, mediaUrlFor });
+    if (!plan) return textPlan("⚠️ هذا الدرس ليس جاهزًا بعد — جرّب لاحقًا أو أبلغ الإدارة.");
+    const hint = lessonNavHint(openId, learnLevels);
+    const choice = lessonChoiceItems(openId, learnLevels);
+    const replies = await lessonViewQuickReplies(senderId, lesson, { items: choice, record: itemKey === "oral" && lessonHasOral(lesson) });
+    const withReplies = (out) => withQuickRepliesOnLast(out, replies);
+    if (itemKey === "oral") {
+      if (!lessonHasOral(lesson)) return withReplies(textPlan(ORAL_LESSON_HAS_NO_ORAL_TEXT));
+      const step = plan.steps.find((s) => s.key === "oral");
+      if (!step) return withReplies(textPlan("⚠️ ورقة الشفوي لسه مش جاهزة — جرّب لاحقًا."));
+      return withReplies({
+        texts: [{ text: `${oralRecordChoiceText(lesson.title)}\n\n${hint}` }],
+        voiceUrl: null,
+        attachments: [{ type: "image", url: step.url, caption: lesson.title }],
+      });
+    }
+    if (itemKey === "exercise") {
+      const step = plan.steps.find((s) => s.key === "exercise");
+      if (!step || !String(step.text ?? "").trim()) return withReplies(textPlan("الدرس ده مفيهوش تدريب."));
+      return withReplies({ texts: [{ text: `${String(step.text)}\n\n${hint}` }], voiceUrl: null, attachments: [] });
+    }
+    // exam (the only other item key): the link goes out directly.
+    const step = plan.steps.find((s) => s.key === "exam");
+    if (!step) return withReplies(textPlan("الدرس ده مفيهوش امتحان إلكتروني."));
+    return withReplies({
+      texts: [{ text: `${examLinkText(examUrlFor(step.formId, step.examUrl, examForms))}\n\n${hint}` }],
+      voiceUrl: null,
+      attachments: [],
+    });
+  }
+
+  // Start the oral-attendance recording wait (Telegram's "🎙 سجّل الشفوي"
+  // tap, 2026-11-28): admin-only trial — a non-admin tap is ignored
+  // silently. An already-attended lesson answers with the already text
+  // and opens no wait. Starting the wait cancels any pending
+  // dictionary-word recording (/record state/pick): the two voice flows
+  // must never share one incoming voice message. Other waits are left
+  // alone — Telegram parity (the voice intercept checks the oral wait
+  // first, so a voice still belongs to the attendance).
+  async function startOralAttendance(senderId, state) {
+    if (!isAdmin(senderId)) return emptyPlan();
+    const lessonId = state.lastLessonId;
+    const lesson = lessonId ? findOralLesson(lessonId, learnLevels) : null;
+    if (!lesson) return textPlan(ORAL_NO_LESSON_TEXT);
+    if (!lessonHasOral(lesson)) return textPlan(ORAL_LESSON_HAS_NO_ORAL_TEXT);
+    const attended = state.oralAttendance?.lessons ?? {};
+    if (attended[lesson.id]) return textPlan(ORAL_ALREADY_TEXT);
+    await commit(senderId, state, { recordState: undefined, recordPick: undefined, oralAwaiting: lesson.id });
+    return textPlan(oralPromptText(lesson.title));
+  }
+
+  // One downloaded attendance recording: validate it by bytes and mark
+  // the lesson once. Shared by the webhook audio path (handleAudio) and
+  // the Botcake audio-URL hedge (handleText). A rejected recording
+  // keeps the wait open so the admin can re-record; the recording is
+  // never kept.
+  async function handleOralAttendanceBytes(senderId, state, bytes) {
+    const lessonId = state.oralAwaiting;
+    const lesson = lessonId ? findOralLesson(lessonId, learnLevels) : null;
+    if (!lesson || !lessonHasOral(lesson)) {
+      await commit(senderId, state, { oralAwaiting: undefined });
+      return textPlan(ORAL_LESSON_HAS_NO_ORAL_TEXT);
+    }
+    const record = state.oralAttendance && typeof state.oralAttendance === "object"
+      ? { ...state.oralAttendance, lessons: { ...(state.oralAttendance.lessons ?? {}) } }
+      : { userId: String(senderId), name: "", lessons: {} };
+    if (record.lessons[lesson.id]) {
+      await commit(senderId, state, { oralAwaiting: undefined });
+      return textPlan(ORAL_ALREADY_TEXT);
+    }
+    const check = validateQuizRecording(bytes);
+    if (!check.ok) return textPlan(oralRejectedText(check.reason));
+    const identity = await resolveShafawyIdentityMsgr(senderId);
+    record.lessons[lesson.id] = new Date().toISOString();
+    if (identity?.name) record.name = String(identity.name);
+    await commit(senderId, state, { oralAwaiting: undefined, oralAttendance: record });
+    return textPlan(oralAcceptedText(lesson.title));
   }
 
   // -- oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29) --------
@@ -1667,7 +1845,7 @@ export function createMessengerParity(deps = {}) {
       return textPlan(ORAL_QUIZ_UNAVAILABLE_TEXT);
     }
     const next = { ...quizState, correctSlot: word.correctSlot, awaiting: "answer" };
-    await commit(senderId, state, { oralQuiz: next });
+    await commit(senderId, state, { oralQuiz: next, oralAwaiting: undefined });
     return { texts: [], voiceUrl: null, task: { type: "oralquiz-word", messages: quizWordMessages(word, leadingText) } };
   }
 
@@ -3808,6 +3986,19 @@ export function createMessengerParity(deps = {}) {
     // code. Commands and nav words fall through (a nav tap or a command
     // leaves the flow, like a menu tap in Telegram).
     if (!isCommand && !NAV_WORDS.has(norm)) {
+      // Lesson item taps (user order 2026-11-29): the on-demand item
+      // labels, typed or tapped — an exact full-string match, like a
+      // Telegram reply-keyboard tap. A tap never searches and never goes
+      // through the cert/get-code waits below. The record label is also
+      // accepted without its shadda ("سجل" for "سجّل").
+      const lessonItemKey = text === LESSON_ORAL_BUTTON ? "oral"
+        : text === LESSON_EXAM_BUTTON ? "exam"
+        : text === LESSON_EXERCISE_BUTTON ? "exercise"
+        : text === ORAL_RECORD_BUTTON || text === "🎙 سجل الشفوي" ? "record" : null;
+      if (lessonItemKey) {
+        if (lessonItemKey === "record") return startOralAttendance(senderId, state);
+        return sendLessonItem(senderId, state, lessonItemKey);
+      }
       // Oral quiz (admin-only trial): a quiz wait owns the turn. The
       // answer is a bare number (1/2/3) — checked here, before the
       // bare-number menu branch below, so it never picks a menu item.
@@ -3820,6 +4011,14 @@ export function createMessengerParity(deps = {}) {
         const bytes = await downloadQuizRecording(text);
         if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
         return handleOralQuizRecordingBytes(senderId, state, bytes);
+      }
+      // Oral attendance (admin-only trial): a bare audio URL while the
+      // attendance wait is open is the Botcake shape of the recording —
+      // same hedge as the quiz above.
+      if (state.oralAwaiting && isQuizAudioUrlText(text)) {
+        const bytes = await downloadQuizRecording(text);
+        if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
+        return handleOralAttendanceBytes(senderId, state, bytes);
       }
       // Choosing a word for /record_choose: the text is the word to
       // search for (checked first — a record session owns the turn).
@@ -3865,6 +4064,8 @@ export function createMessengerParity(deps = {}) {
       if (state.lastLessonId) {
         const next = siblingLesson(state.lastLessonId, +1, learnLevels);
         if (!next) return textPlan("⏭ ده آخر درس في المستوى.");
+        // A nav tap ends an open oral-attendance wait (Telegram parity).
+        await commit(senderId, state, { oralAwaiting: undefined });
         return sendLesson(senderId, state, next.id);
       }
       return textPlan("لا توجد قائمة نشطة. أرسل /menu لعرض القائمة.");
@@ -3873,6 +4074,8 @@ export function createMessengerParity(deps = {}) {
       if (state.lastLessonId) {
         const prev = siblingLesson(state.lastLessonId, -1, learnLevels);
         if (!prev) return textPlan("⏮ ده أول درس في المستوى.");
+        // A nav tap ends an open oral-attendance wait (Telegram parity).
+        await commit(senderId, state, { oralAwaiting: undefined });
         return sendLesson(senderId, state, prev.id);
       }
       return textPlan("لا توجد قائمة نشطة. أرسل /menu لعرض القائمة.");
@@ -3880,7 +4083,7 @@ export function createMessengerParity(deps = {}) {
     if (norm === "رجوع" || norm === "back") {
       if (state.lastLessonId) {
         const levelId = state.lastLevelId ?? findLesson(state.lastLessonId, learnLevels).level?.id;
-        await commit(senderId, state, { lastLessonId: undefined, examAwaiting: undefined });
+        await commit(senderId, state, { lastLessonId: undefined, examAwaiting: undefined, oralAwaiting: undefined });
         if (levelId) return levelMenuPlan(senderId, state, levelId);
       }
       if (state.menuList?.kind === "level") return levelsPlan(senderId, state);
@@ -3991,6 +4194,10 @@ export function createMessengerParity(deps = {}) {
             await commit(senderId, state, { oralQuiz: undefined });
             return textPlan(ORAL_QUIZ_CANCEL_TEXT);
           }
+          if (state.oralAwaiting) {
+            await commit(senderId, state, { oralAwaiting: undefined });
+            return textPlan(ORAL_CANCEL_TEXT);
+          }
           if (state.copticNameAwaiting) {
             await commit(senderId, state, { copticNameAwaiting: undefined });
             return textPlan("✅ تم إلغاء كتابة الاسم بالقبطية.");
@@ -4090,14 +4297,30 @@ export function createMessengerParity(deps = {}) {
     if (m) return sendLesson(senderId, state, m[1]);
     m = raw.match(/^learn\|oralquiz:(m_learn_l[12]_\d{2})$/u);
     if (m) return startOralQuiz(senderId, state, m[1]);
+    // Lesson item taps (user order 2026-11-29): the on-demand items of
+    // the lesson view — oral paper / exam link / exercise text / the
+    // "🎙 سجّل الشفوي" record choice. The lesson resolves from the open
+    // lesson view (lastLessonId), exactly like Telegram.
+    m = raw.match(/^learn\|item:(oral|exam|exercise|record):(m_learn_l[12]_\d{2})$/u);
+    if (m) {
+      if (m[1] === "record") return startOralAttendance(senderId, state);
+      return sendLessonItem(senderId, state, m[1], m[2]);
+    }
     m = raw.match(/^learn\|(next|prev):(m_learn_l[12]_\d{2})$/u);
     if (m) {
       const sibling = siblingLesson(m[2], m[1] === "next" ? +1 : -1, learnLevels);
       if (!sibling) return textPlan(m[1] === "next" ? "⏭ ده آخر درس في المستوى." : "⏮ ده أول درس في المستوى.");
+      // A nav tap ends an open oral-attendance wait (Telegram parity).
+      await commit(senderId, state, { oralAwaiting: undefined });
       return sendLesson(senderId, state, sibling.id);
     }
     m = raw.match(/^learn\|back:(m_learn_l[12])$/u);
-    if (m) return levelMenuPlan(senderId, state, m[1]);
+    if (m) {
+      // "🔙 رجوع" from a lesson ends an open oral-attendance wait and
+      // drops the lesson (Telegram parity).
+      await commit(senderId, state, { lastLessonId: undefined, oralAwaiting: undefined });
+      return levelMenuPlan(senderId, state, m[1]);
+    }
     if (raw === "learn|levels") return levelsPlan(senderId, state);
     if (raw === "learn|home") {
       await commit(senderId, state, { ...clearFlows, lastLessonId: undefined, lastLevelId: undefined });

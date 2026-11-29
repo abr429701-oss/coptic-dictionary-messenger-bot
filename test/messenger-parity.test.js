@@ -26,6 +26,11 @@ import {
   adminMenuText,
   lessonPlan,
   findLesson,
+  LESSON_ORAL_BUTTON,
+  LESSON_EXAM_BUTTON,
+  LESSON_EXERCISE_BUTTON,
+  lessonChoiceItems,
+  lessonChoiceText,
   r2UrlFor,
   codeMatches,
   bakedPatternFor,
@@ -213,11 +218,34 @@ test("lessonPlan follows manifest order with R2 media and a gated exam step", ()
   assert.equal(plan.steps[1].type, "media");
   assert.equal(plan.steps[1].kind, "photo");
   assert.ok(plan.steps[1].url.endsWith(".jpg"), "photo is a direct R2 URL");
+  // Every step carries its manifest key — the lesson view routes on it.
+  assert.deepEqual(plan.steps.map((s) => s.key), ["video", "oral", "exam"]);
+  const l2 = lessonPlan("m_learn_l2_02");
+  assert.deepEqual(l2.steps.map((s) => s.key), ["video", "summary", "exercise"]);
+  assert.deepEqual(lessonPlan("m_learn_l1_01").steps.map((s) => s.key), ["video"]);
   const exam = plan.steps.find((s) => s.type === "exam");
   assert.ok(exam, "lesson 3 has an exam step");
   assert.equal(exam.formId, "1Gts_xgdk3-g7elOTmSXtpouZMvFVLwdQ4fleO3usLYg");
   assert.equal(lessonPlan("m_learn_l9_99"), null);
   assert.equal(findLesson("m_learn_l2_01").level.id, "m_learn_l2");
+});
+
+test("lessonChoiceItems: Telegram fixed order oral → exam → exercise, only items the lesson has", () => {
+  // L1_03: oral + exam. L2_06: exam + exercise (summary is shown at
+  // open, not a choice). L2_01: summary only → no choice. L1_01: video
+  // only → no choice.
+  assert.deepEqual(lessonChoiceItems("m_learn_l1_03").map((i) => i.key), ["oral", "exam"]);
+  assert.deepEqual(lessonChoiceItems("m_learn_l1_03").map((i) => i.label), [LESSON_ORAL_BUTTON, LESSON_EXAM_BUTTON]);
+  assert.deepEqual(lessonChoiceItems("m_learn_l2_06").map((i) => i.key), ["exam", "exercise"]);
+  assert.deepEqual(lessonChoiceItems("m_learn_l2_01"), []);
+  assert.deepEqual(lessonChoiceItems("m_learn_l1_01"), []);
+  assert.deepEqual(lessonChoiceItems("m_learn_nope"), []);
+  const { lesson } = findLesson("m_learn_l1_03");
+  const text = lessonChoiceText(lesson, lessonChoiceItems("m_learn_l1_03"));
+  assert.match(text, /^🎓 الدرس الاول\nاختر:\n/u);
+  assert.match(text, new RegExp(`^${LESSON_ORAL_BUTTON}$`, "mu"));
+  assert.match(text, new RegExp(`^${LESSON_EXAM_BUTTON}$`, "mu"));
+  assert.doesNotMatch(text, new RegExp(LESSON_EXERCISE_BUTTON, "u"));
 });
 
 test("/learn sends the levels list with quick replies on the last (only) text", async () => {
@@ -273,28 +301,195 @@ test("bare-number picks resolve against the live menu, including Arabic-Indic di
   assert.equal(resolveMenuNumber({ items: [{ a: 1 }] }, 1).a, 1);
 });
 
-test("lesson send: media attachments first in plan, nav quick replies on last text, exam gated", async () => {
+test("lesson send: video only, then a choice message; oral photo / exam link wait for the tap", async () => {
   const parity = makeParity();
   const plan = await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
   assert.ok(plan);
-  assert.equal(plan.attachments.length, 2, "video + photo attachments");
+  // ONLY the video goes out at open — the oral photo waits for its tap.
+  assert.equal(plan.attachments.length, 1, "video attachment only");
   assert.equal(plan.attachments[0].type, "video");
   assert.ok(plan.attachments[0].url.startsWith(R2_MEDIA_BASE_URL));
-  assert.equal(plan.attachments[1].type, "image");
-  // The exam is NOT a bare link: the plan asks for the code first.
-  assert.ok(plan.texts.some((t) => t.text.includes("أرسل رقمك الكودي لفتح الامتحان")), "exam is gated behind the code");
-  assert.ok(!plan.texts.some((t) => t.text.includes("docs.google.com/forms")), "no bare exam link before the gate");
+  // The choice message names both items the lesson has — and ONLY them.
+  const joined = plan.texts.map((t) => t.text).join("\n");
+  assert.match(joined, /^🎓 الدرس الاول\nاختر:\n/um);
+  assert.match(joined, /🗣 الشفوي/u);
+  assert.match(joined, /📝 الامتحان الإلكتروني/u);
+  assert.doesNotMatch(joined, /التدريب/u);
+  // No exam link at open — it goes out when the student taps the exam.
+  assert.ok(!plan.texts.some((t) => /docs\.google\.com\/forms\/d\//u.test(t.text)), "no exam link at open");
+  assert.ok(!plan.texts.some((t) => t.text.includes("أرسل رقمك الكودي لفتح الامتحان")), "no code prompt");
   const last = lastTextWithReplies(plan);
   assert.deepEqual(
     last.quickReplies.map((q) => q.payload),
-    ["learn|prev:m_learn_l1_03", "learn|next:m_learn_l1_03", "learn|back:m_learn_l1", "learn|home"],
-    "lesson 3 (not the first): السابق + التالي + رجوع + الرئيسية on the last text",
+    [
+      "learn|item:oral:m_learn_l1_03", "learn|item:exam:m_learn_l1_03",
+      "learn|prev:m_learn_l1_03", "learn|next:m_learn_l1_03",
+      "learn|back:m_learn_l1", "learn|home",
+    ],
+    "item choices first, then nav, on the last text",
   );
-  // The gate remembers the lesson: sending the code opens the exam.
-  const gated = await parity.handleText(USER_PSID, "1234567");
-  assert.match(gated.texts[0].text, /غير مؤهل/u, "unknown code is denied and the gate stays open");
-  const stillGated = await parity.handleText(USER_PSID, "1234567");
-  assert.match(stillGated.texts[0].text, /غير مؤهل/u, "gate stays open after a denial");
+  // The exam quick-reply title drops its emoji (Meta's 20-char cap).
+  assert.equal(last.quickReplies.find((q) => q.payload.startsWith("learn|item:exam")).title, "الامتحان الإلكتروني");
+});
+
+test("lesson send: L2 lesson opens with video + summary photo, then a choice (exam / exercise)", async () => {
+  const parity = makeParity();
+  const plan = await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l2_06");
+  assert.ok(plan);
+  assert.equal(plan.attachments.length, 2, "video + summary photo");
+  assert.equal(plan.attachments[0].type, "video");
+  assert.equal(plan.attachments[1].type, "image");
+  const joined = plan.texts.map((t) => t.text).join("\n");
+  assert.match(joined, /📝 الامتحان الإلكتروني/u);
+  assert.match(joined, /📝 التدريب/u);
+  assert.doesNotMatch(joined, /الشفوي/u);
+  const last = lastTextWithReplies(plan);
+  assert.deepEqual(
+    last.quickReplies.map((q) => q.payload),
+    [
+      "learn|item:exam:m_learn_l2_06", "learn|item:exercise:m_learn_l2_06",
+      "learn|prev:m_learn_l2_06", "learn|next:m_learn_l2_06",
+      "learn|back:m_learn_l2", "learn|home",
+    ],
+  );
+});
+
+test("lesson send: video-only lesson gets no choice message; summary-only L2 lesson gets none either", async () => {
+  const parity = makeParity();
+  const videoOnly = await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_01");
+  assert.ok(videoOnly);
+  assert.equal(videoOnly.attachments.length, 1, "video only");
+  assert.equal(videoOnly.attachments[0].type, "video");
+  assert.ok(!videoOnly.texts.some((t) => t.text.includes("اختر:")), "no choice message");
+  const lastVideoOnly = lastTextWithReplies(videoOnly);
+  assert.deepEqual(
+    lastVideoOnly.quickReplies.map((q) => q.payload),
+    ["learn|next:m_learn_l1_01", "learn|back:m_learn_l1", "learn|home"],
+    "first lesson: no prev, no items, just nav",
+  );
+  const summaryOnly = await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l2_01");
+  assert.equal(summaryOnly.attachments.length, 2, "video + summary photo");
+  assert.ok(!summaryOnly.texts.some((t) => t.text.includes("اختر:")), "no choice message");
+});
+
+// Fake binding + recording download for the oral-attendance tests:
+// /quiz-data answers an empty list (no quiz data — the quiz button
+// stays out of the way), the registry answers "not found", and the
+// recording download returns opaque bytes (no mvhd, so validation
+// accepts on size alone).
+function makeAttendanceParity(recordingBytes = new Uint8Array(5000)) {
+  const registryFetchImpl = async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname === "/quiz-data") {
+      return { ok: true, json: async () => ({ ok: true, lessons: [] }) };
+    }
+    return { ok: true, json: async () => ({ found: false }) };
+  };
+  const fetchImpl = async () => ({
+    ok: true,
+    headers: { get: () => "audio/mp4" },
+    arrayBuffer: async () => recordingBytes.buffer.slice(0),
+  });
+  return makeParity({
+    getcodeRegistryBaseUrl: "https://telegram.test",
+    getcodeRegistrySecret: "test-registry-secret",
+    registryFetchImpl,
+    fetchImpl,
+  });
+}
+
+test("lesson item picks: oral → photo + record choice; exam → direct link; exercise → text", async () => {
+  const parity = makeAttendanceParity();
+  await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  // Oral pick: the oral-paper photo + a "🎙 سجّل الشفوي" choice under it.
+  const oral = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.ok(oral);
+  assert.equal(oral.attachments.length, 1, "the oral-paper photo");
+  assert.equal(oral.attachments[0].type, "image");
+  const oralJoined = oral.texts.map((t) => t.text).join("\n");
+  assert.match(oralJoined, /🎙 سجّل الشفوي؟/u);
+  const oralLast = lastTextWithReplies(oral);
+  assert.ok(oralLast.quickReplies.some((q) => q.payload === "learn|item:record:m_learn_l1_03"), "record choice under the photo");
+  // Exam pick: the link goes out directly, no code prompt.
+  const exam = await parity.handlePick(ADMIN_PSID, "learn|item:exam:m_learn_l1_03");
+  assert.match(exam.texts.map((t) => t.text).join("\n"), /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u);
+  assert.ok(!exam.texts.some((t) => t.text.includes("أرسل رقمك الكودي")), "no code prompt");
+  // Exercise pick on an L2 lesson: the exercise text.
+  await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l2_06");
+  const exercise = await parity.handlePick(ADMIN_PSID, "learn|item:exercise:m_learn_l2_06");
+  assert.match(exercise.texts.map((t) => t.text).join("\n"), /التدريب/u);
+});
+
+test("lesson item labels: typed labels do the same as the quick replies; no lesson open → hint", async () => {
+  const parity = makeAttendanceParity();
+  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
+  const oral = await parity.handleText(USER_PSID, "🗣 الشفوي");
+  assert.equal(oral.attachments.length, 1, "typed oral label sends the photo");
+  assert.equal(oral.attachments[0].type, "image");
+  const exam = await parity.handleText(USER_PSID, "📝 الامتحان الإلكتروني");
+  assert.match(exam.texts.map((t) => t.text).join("\n"), /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u);
+  const fresh = makeAttendanceParity();
+  const hint = await fresh.handleText(USER_PSID, "🗣 الشفوي");
+  assert.match(hint.texts.map((t) => t.text).join("\n"), /افتح درس الأول/u);
+});
+
+test("oral attendance: record tap (admin) prompts; a voice marks the lesson once; a second tap is already-attended", async () => {
+  const parity = makeAttendanceParity();
+  await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  const prompt = await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
+  assert.match(prompt.texts.map((t) => t.text).join("\n"), /3 كلمات/u);
+  // The voice is the attendance recording: validated by bytes, marked once.
+  const done = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
+  assert.match(done.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
+  // A second record tap on the same lesson answers "already", no wait opens.
+  const already = await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
+  assert.match(already.texts.map((t) => t.text).join("\n"), /سجلت الدرس ده خلاص/u);
+  // /cancel after the wait is gone answers the generic cancel (the wait
+  // is already closed — nothing to cancel).
+  const cancelled = await parity.handleText(ADMIN_PSID, "/cancel");
+  assert.match(cancelled.texts.map((t) => t.text).join("\n"), /تم الإلغاء/u);
+});
+
+test("oral attendance: /cancel ends the wait; a non-admin record tap is silent", async () => {
+  const parity = makeAttendanceParity();
+  await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
+  const cancelled = await parity.handleText(ADMIN_PSID, "/cancel");
+  assert.match(cancelled.texts.map((t) => t.text).join("\n"), /تم إلغاء تسجيل الشفوي/u);
+  // After the cancel the voice is no longer an attendance recording:
+  // it falls through to the /record flow (which tells the admin to
+  // send /record first).
+  const afterCancel = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
+  assert.doesNotMatch(afterCancel.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
+  // A non-admin tapping the record label gets silence.
+  const student = makeAttendanceParity();
+  await student.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
+  await student.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.deepEqual(await student.handleText(USER_PSID, "🎙 سجّل الشفوي"), { texts: [], voiceUrl: null });
+  assert.deepEqual(await student.handlePick(USER_PSID, "learn|item:record:m_learn_l1_03"), { texts: [], voiceUrl: null });
+});
+
+test("oral attendance: a too-short recording is rejected and the wait stays open; the audio-URL hedge works", async () => {
+  const short = makeAttendanceParity(new Uint8Array(500));
+  await short.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  await short.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  await short.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
+  const rejected = await short.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
+  assert.match(rejected.texts.map((t) => t.text).join("\n"), /قصير جدًا/u);
+  // The wait stays open: a second short voice is rejected again rather
+  // than falling through to the /record flow.
+  const rejectedAgain = await short.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
+  assert.match(rejectedAgain.texts.map((t) => t.text).join("\n"), /قصير جدًا/u);
+  assert.ok(!rejectedAgain.texts.some((t) => t.text.includes("/record")), "still the attendance wait, not the record flow");
+  // The Botcake audio-URL hedge: the same URL as text is the recording.
+  const hedge = makeAttendanceParity();
+  await hedge.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  await hedge.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  await hedge.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
+  const hedged = await hedge.handleText(ADMIN_PSID, "https://cdn.test/voice.mp4");
+  assert.match(hedged.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
 });
 
 test("lesson nav: next/prev by pick and by word, back to the level, home", async () => {
@@ -802,35 +997,12 @@ test("codeMatches: full-string match, alternation, fail-closed fallback", () => 
   assert.equal(examUrlFor("f9", "https://edit.test", []), "https://edit.test");
 });
 
-test("exam gate: baked pattern first, live pattern on miss, greeting name, fail closed", async () => {
-  const parity = makeParity({
-    examForms: [{ formId: "1Gts_xgdk3-g7elOTmSXtpouZMvFVLwdQ4fleO3usLYg", submitUrl: "https://docs.google.com/forms/d/e/AAA/formResponse", questions: [{ validation: { kind: "regex", pattern: "(1111111|2222222)" } }] }],
-    fetchLiveExamPattern: async () => ({ pattern: "(3333333|4444444)", errorText: "" }),
-    lookupCodeName: async (code) => (code === "2222222" ? "لمياء" : null),
-  });
-  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
-  // Baked-allowed code, with the greeting name.
-  const allowed = await parity.handleText(USER_PSID, "2222222");
-  assert.match(allowed.texts[0].text, /أهلًا لمياء/u);
-  assert.match(allowed.texts[0].text, /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\/e\/AAA\/viewform/u);
-  // Live-only code (not baked) opens via the live pattern.
-  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
-  const live = await parity.handleText(USER_PSID, "3333333");
-  assert.match(live.texts[0].text, /الامتحان الإلكتروني/u);
-  // Unknown code is denied; the gate stays open for a retry.
-  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
-  const denied = await parity.handleText(USER_PSID, "9999999");
-  assert.match(denied.texts[0].text, /غير مؤهل/u);
-  const retry = await parity.handleText(USER_PSID, "1111111");
-  assert.match(retry.texts[0].text, /الامتحان الإلكتروني/u);
-});
-
-test("exam gate fails closed with no live pattern source", async () => {
-  const parity = makeParity({ examForms: [], fetchLiveExamPattern: null });
-  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
-  const denied = await parity.handleText(USER_PSID, "1234567");
-  assert.match(denied.texts[0].text, /غير مؤهل/u, "an unchecked code never opens an exam");
-});
+// NOTE (2026-11-29, Telegram parity): the lesson-open exam gate was
+// removed — the exam link goes out directly and the Form itself asks for
+// the code. The two end-to-end gate tests that drove a code through the
+// lesson open were deleted with it; handleExamCode/checkExamCode stay in
+// place (dormant — nothing sets examAwaiting anymore) and the pure
+// helpers above are still covered.
 
 // ---------------------------------------------------------------------------
 // Admin gate + subset
