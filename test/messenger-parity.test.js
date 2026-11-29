@@ -305,6 +305,7 @@ test("lesson send: video only, then a choice message; oral photo / exam link wai
   const parity = makeParity();
   const plan = await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
   assert.ok(plan);
+  assert.equal(plan.lessonOpen, true, "lesson-open plans ride the Botcake direct send");
   // ONLY the video goes out at open — the oral photo waits for its tap.
   assert.equal(plan.attachments.length, 1, "video attachment only");
   assert.equal(plan.attachments[0].type, "video");

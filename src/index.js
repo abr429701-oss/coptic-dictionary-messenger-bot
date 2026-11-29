@@ -1683,8 +1683,9 @@ export default {
           console.error("Botcake first-user direct send failed", error instanceof Error ? error.message : "unknown");
         }
       }
-      // Word cards, name completions, get-code replies and coptic-name
-      // replies: send the text directly (awaited), like the voice below.
+      // Word cards, name completions, get-code replies, coptic-name
+      // replies and lesson opens: send the text directly (awaited), like
+      // the voice below.
       // Live bug 23 Nov 2026: picking a suggestion returns only the
       // voice — the flow drops the card text on pick turns (it reads its
       // saved reply fields one run stale), while the voice, sent directly
@@ -1696,22 +1697,32 @@ export default {
       // get-code, the code reply never arrives — the envelope is correct,
       // the Worker sent nothing directly, the flow drops it. Same bug,
       // fourth face (27 Nov 2026): /copticname's ask/answer would drop
-      // the same way, so its plans ride the direct send too. Sending the
-      // text directly too makes all four complete. On success the envelope
-      // text is cleared so the flow sends nothing (no double); a chunk
-      // that fails to send stays in the envelope so the flow tries it as
-      // a fallback. Skipped for first-ever users (the direct send above
-      // already delivered their text), and the name gate prompt is not a
-      // word card (no wordCard flag), so a brand-new user still gets
-      // FIRST_TIME_TEXT first.
+      // the same way, so its plans ride the direct send too. Same bug,
+      // fifth face (29 Nov 2026): opening a lesson sends only the video
+      // — the flow drops the choice text, so the student never sees the
+      // items to pick; the lesson-open plan (lessonOpen) rides the
+      // direct send too. Sending the text directly too makes all five
+      // complete. On success the envelope text is cleared so the flow
+      // sends nothing (no double); a chunk that fails to send stays in
+      // the envelope so the flow tries it as a fallback. Skipped for
+      // first-ever users (the direct send above already delivered their
+      // text), and the name gate prompt is not a word card (no wordCard
+      // flag), so a brand-new user still gets FIRST_TIME_TEXT first.
       // The card carries no quick replies in the plan, so the five fixed
       // navigation buttons from the flow's Content #7 are attached here
       // (label as payload, so a tap arrives as the label and maps to its
       // command); a name completion carries its own replies (the main
       // menu), which the envelope already holds, so they ride instead.
       // A get-code reply likewise carries no replies, so it gets the
-      // five fixed buttons too.
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply) && envelope.text && !isFirstEver) {
+      // five fixed buttons too. A lesson open carries its own replies
+      // (the item choices + lesson nav), so they ride as well — never
+      // the five fixed buttons.
+      // ORDER CAVEAT (29 Nov 2026): the direct send runs before the
+      // envelope returns, so the choice text lands BEFORE the video
+      // (the flow sends the video ~17s later). Deliberately not fixed
+      // with a long delay here — holding the Botcake API call open
+      // risks its timeout.
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen) && envelope.text && !isFirstEver) {
         try {
           let quickReplies = [];
           try {

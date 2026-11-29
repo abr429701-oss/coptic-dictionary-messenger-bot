@@ -1612,7 +1612,12 @@ export function createMessengerParity(deps = {}) {
       pendingBroadcast: undefined, recordState: undefined, recordPick: undefined,
       menuList: { kind: "learn-nav", lessonId },
     });
-    const out = { texts, voiceUrl: null, attachments };
+    // lessonOpen: the lesson-open plan rides the Botcake direct send
+    // (29 Nov 2026 — the flow drops the choice text, only the video
+    // arrives; the fifth face of the dropped-reply bug, see the
+    // /botcake handler in src/index.js). The flag survives
+    // withQuickRepliesOnLast, which spreads the plan.
+    const out = { texts, voiceUrl: null, attachments, lessonOpen: true };
     return withQuickRepliesOnLast(out, navItems);
   }
 
