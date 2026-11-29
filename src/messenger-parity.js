@@ -272,6 +272,19 @@ export function lessonIndex(lessonId, levels = LEARN_LEVELS) {
   return { index: level.lessons.findIndex((x) => x.id === lessonId), total: level.lessons.length };
 }
 
+// Final-exam buttons (2026-11-29): one per level, right after the last
+// lesson (L1: «المراجعة النهائية الرابعة»; L2: «المراجعة النهائية
+// الثانية») and before the certificate button — same position and
+// wording as Telegram. Tapping one sends the exam link text (the user's
+// exact wording and links).
+export const FINAL_EXAM_L1_BUTTON = "الامتحان النهائي المستوى الأول";
+export const FINAL_EXAM_L2_BUTTON = "الامتحان النهائي المستوى الثاني";
+export const FINAL_EXAM_L1_TEXT = "يمكن الدخول على الامتحان النهائي للمستوى الأول عن طريق هذا الرابط: https://is.gd/bAORp1";
+export const FINAL_EXAM_L2_TEXT = "يمكن الدخول على الامتحان النهائي للمستوى الثاني عن طريق هذا الرابط: https://is.gd/KJUjDl";
+export function finalExamText(level) {
+  return String(level) === "2" ? FINAL_EXAM_L2_TEXT : FINAL_EXAM_L1_TEXT;
+}
+
 // Level menu items in Telegram's order (buildLearnMenus): get-code (L1
 // only, at the very top), lessons in order, certificate ABOVE back/home,
 // search, then back + home last.
@@ -283,6 +296,12 @@ export function levelMenuItems(levelId, levels = LEARN_LEVELS) {
   for (const lesson of level.lessons) {
     items.push({ type: "lesson", lessonId: lesson.id, label: lesson.title, payload: `learn|lesson:${lesson.id}` });
   }
+  items.push({
+    type: "finalexam",
+    level: levelId === "m_learn_l2" ? "2" : "1",
+    label: levelId === "m_learn_l2" ? FINAL_EXAM_L2_BUTTON : FINAL_EXAM_L1_BUTTON,
+    payload: `learn|finalexam:${levelId === "m_learn_l2" ? "2" : "1"}`,
+  });
   items.push({
     type: "cert",
     level: levelId === "m_learn_l2" ? "2" : "1",
@@ -1993,6 +2012,7 @@ export function createMessengerParity(deps = {}) {
     if (list?.kind === "level") {
       if (item.type === "lesson") return sendLesson(senderId, state, item.lessonId);
       if (item.type === "getcode") return beginGetCodeFlow(senderId, state);
+      if (item.type === "finalexam") return textPlan(finalExamText(item.level));
       if (item.type === "cert") return beginCertFlow(senderId, state, item.level);
       if (item.type === "search") {
         await commit(senderId, state, { ...clearFlows });
@@ -3555,6 +3575,10 @@ export function createMessengerParity(deps = {}) {
           return beginCertFlow(senderId, state, "1");
         case "cert2":
           return beginCertFlow(senderId, state, "2");
+        case "finalexam1":
+          return textPlan(FINAL_EXAM_L1_TEXT);
+        case "finalexam2":
+          return textPlan(FINAL_EXAM_L2_TEXT);
         case "cert":
           if (arg === "1" || arg === "2") return beginCertFlow(senderId, state, arg);
           return certLevelPickerPlan(senderId, state);
@@ -3700,6 +3724,8 @@ export function createMessengerParity(deps = {}) {
       return mainMenuPlan(senderId, state);
     }
     if (raw === "learn|getcode") return beginGetCodeFlow(senderId, state);
+    m = raw.match(/^learn\|finalexam:([12])$/u);
+    if (m) return textPlan(finalExamText(m[1]));
     m = raw.match(/^learn\|cert:([12])$/u);
     if (m) return beginCertFlow(senderId, state, m[1]);
     if (raw === "learn|certmenu") return certLevelPickerPlan(senderId, state);

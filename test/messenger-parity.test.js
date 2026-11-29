@@ -167,18 +167,24 @@ test("learn structure: 2 levels, 17 + 10 lessons from the live manifest", () => 
   assert.equal(LEARN_LEVELS[0].lessons.length, 17);
   assert.equal(LEARN_LEVELS[1].lessons.length, 10);
   const l1 = levelMenuItems("m_learn_l1");
-  assert.equal(l1.length, 22, "L1: get-code + 17 lessons + cert + search + back + home");
+  assert.equal(l1.length, 23, "L1: get-code + 17 lessons + final exam + cert + search + back + home");
   assert.equal(l1[0].type, "getcode");
   assert.equal(l1[17].type, "lesson", "last lesson is item 18 (1-based)");
-  assert.equal(l1[18].type, "cert");
-  assert.equal(l1[19].type, "search");
-  assert.equal(l1[20].type, "back");
-  assert.equal(l1[21].type, "home");
+  assert.equal(l1[18].type, "finalexam", "final exam sits right after the last lesson");
+  assert.equal(l1[18].label, "الامتحان النهائي المستوى الأول");
+  assert.equal(l1[18].payload, "learn|finalexam:1");
+  assert.equal(l1[19].type, "cert");
+  assert.equal(l1[20].type, "search");
+  assert.equal(l1[21].type, "back");
+  assert.equal(l1[22].type, "home");
   assert.equal(l1[1].lessonId, "m_learn_l1_01");
   const l2 = levelMenuItems("m_learn_l2");
-  assert.equal(l2.length, 14, "L2: 10 lessons + cert + search + back + home");
+  assert.equal(l2.length, 15, "L2: 10 lessons + final exam + cert + search + back + home");
   assert.equal(l2[0].type, "lesson");
-  assert.equal(l2[10].type, "cert");
+  assert.equal(l2[10].type, "finalexam");
+  assert.equal(l2[10].label, "الامتحان النهائي المستوى الثاني");
+  assert.equal(l2[10].payload, "learn|finalexam:2");
+  assert.equal(l2[11].type, "cert");
   assert.equal(levelMenuItems("nope"), null);
   assert.match(levelsText(), /المستوى الأول \(17 درسًا\)/u);
   assert.match(levelsText(), /المستوى الثاني \(10 درسًا\)/u);
@@ -235,11 +241,21 @@ test("level menu lists ALL lessons on one page; quick replies cap at 13", async 
   assert.ok(level);
   const lines = level.texts[0].text.split("\n");
   const plain = (l) => l.replace(/^[\u200E\u200F]/u, "");
-  assert.ok(lines.some((l) => plain(l).startsWith("22. ")), "all 22 items are in the text list");
+  assert.ok(lines.some((l) => plain(l).startsWith("23. ")), "all 23 items are in the text list");
   const last = lastTextWithReplies(level);
   assert.ok(last.quickReplies.length <= 13, "Meta caps quick replies at 13");
   assert.equal(last.quickReplies[0].payload, "learn|getcode");
-  assert.equal(level.menuList.items.length, 22);
+  assert.equal(level.menuList.items.length, 23);
+});
+
+test("final-exam button: quick-reply pick and typed command send the exact link text", async () => {
+  const parity = makeParity();
+  const pick1 = await parity.handlePick(USER_PSID, "learn|finalexam:1");
+  assert.ok(pick1.texts.some((t) => t.text.includes("يمكن الدخول على الامتحان النهائي للمستوى الأول عن طريق هذا الرابط: https://is.gd/bAORp1")));
+  const typed2 = await parity.handleText(USER_PSID, "/finalexam2");
+  assert.ok(typed2.texts.some((t) => t.text.includes("يمكن الدخول على الامتحان النهائي للمستوى الثاني عن طريق هذا الرابط: https://is.gd/KJUjDl")));
+  const typed1 = await parity.handleText(USER_PSID, "/finalexam1");
+  assert.ok(typed1.texts.some((t) => t.text.includes("https://is.gd/bAORp1")));
 });
 
 test("bare-number picks resolve against the live menu, including Arabic-Indic digits", async () => {
