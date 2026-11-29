@@ -17,6 +17,7 @@ import {
   levelMenuItems,
   levelMenuText,
   isQuizAudioUrlText,
+  extractQuizAudioUrl,
 } from "../src/messenger-parity.js";
 import {
   ORAL_QUIZ_BUTTON,
@@ -220,6 +221,45 @@ test("isQuizAudioUrlText accepts voice-note URLs only", () => {
   assert.equal(isQuizAudioUrlText("https://cdn.test/voice"), false);
   assert.equal(isQuizAudioUrlText("hello"), false);
   assert.equal(isQuizAudioUrlText(""), false);
+});
+
+// The live voice shape (29 Nov 2026): Botcake forwards the voice as a
+// garbled blob, not a bare URL — the audio URL is embedded inside it.
+test("extractQuizAudioUrl finds an audio URL embedded in a blob", () => {
+  // A whole URL passes through unchanged.
+  assert.equal(extractQuizAudioUrl("https://cdn.test/voice.mp4"), "https://cdn.test/voice.mp4");
+  // JSON-escaped slashes inside a blob.
+  assert.equal(
+    extractQuizAudioUrl('{"attachments":[{"type":"audio","payload":{"url":"https:\\/\\/cdn.test\\/voice.mp4?oh=abc&x=1"}}]}'),
+    "https://cdn.test/voice.mp4?oh=abc&x=1",
+  );
+  // URL with a query string, surrounded by other text.
+  assert.equal(
+    extractQuizAudioUrl("see https://cdn.test/voice.m4a?x=1&y=2 ok"),
+    "https://cdn.test/voice.m4a?x=1&y=2",
+  );
+  // Fragment, and an uppercase extension.
+  assert.equal(extractQuizAudioUrl("hear https://cdn.test/v.MP4#t=2 now"), "https://cdn.test/v.MP4#t=2");
+  // Several URLs, only one audio — the audio one wins.
+  assert.equal(
+    extractQuizAudioUrl("https://a.test/photo.jpg and https://b.test/voice.ogg then https://c.test/other.png"),
+    "https://b.test/voice.ogg",
+  );
+  // The first audio URL wins when there are two.
+  assert.equal(
+    extractQuizAudioUrl("https://a.test/one.mp4 https://b.test/two.m4a"),
+    "https://a.test/one.mp4",
+  );
+  // Non-audio URL → null; plain text → null; a garbled blob with no
+  // URL at all → null (the flow edit remains the only path then).
+  assert.equal(extractQuizAudioUrl("https://cdn.test/photo.jpg"), null);
+  assert.equal(extractQuizAudioUrl("hello world"), null);
+  assert.equal(extractQuizAudioUrl("Voice message " + "x".repeat(400)), null);
+  assert.equal(extractQuizAudioUrl(""), null);
+  assert.equal(extractQuizAudioUrl(null), null);
+  // An extension that is only a prefix of a longer word is not audio.
+  assert.equal(extractQuizAudioUrl("https://cdn.test/voice.mp4a"), null);
+  assert.equal(extractQuizAudioUrl("https://cdn.test/mp4/voice.jpg"), null);
 });
 
 test("shared-marks mappers convert poll <-> answer at the edge", () => {

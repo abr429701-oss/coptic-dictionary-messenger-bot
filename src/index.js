@@ -41,6 +41,7 @@ import {
   parityHelpText,
   MAIN_MENU_ITEMS,
   isQuizAudioUrlText,
+  extractQuizAudioUrl,
 } from "./messenger-parity.js";
 import { createDispatchCommands } from "./dispatch-commands.js";
 import { suggestSimilar, recordById, translationInLanguage } from "./new-features.js";
@@ -1588,16 +1589,32 @@ export default {
         // with no wait open handleText returns null and the bare-URL
         // rule in planFor.text keeps it silent, exactly as before.
         // This is a Worker-only remedy (no Botcake-flow or webhook
-        // change). It covers ONLY the URL shape: a voice that Botcake
-        // forwards as empty text or as non-URL text carries no audio
-        // to download, and still needs a flow change (pass the
-        // attachment URL) or a re-enabled webhook — the user's call.
+        // change). It covers the bare-URL shape — and, since 29 Nov
+        // 2026, a blob WITH an audio URL embedded in it
+        // (extractQuizAudioUrl below; the live shape was a 452-char
+        // plain text). A blob with NO audio URL at all still carries
+        // no audio to download, and still needs a flow change (pass
+        // the attachment URL) or a re-enabled webhook — the user's
+        // call.
         // The kind comes from botcakeTextTurnKind (pure, tested):
         // "audio" wins over "image" because an fbcdn .mp4 URL matches
         // both gates.
-        const turnKind = input.payload ? "payload" : botcakeTextTurnKind(text);
+        // A voice turn that Botcake forwards as a garbled blob: extract
+        // an embedded audio URL (if any) and route the turn as audio
+        // with the CLEAN url — the parity brain's record branch
+        // receives the extracted URL, so it passes isQuizAudioUrlText
+        // unchanged. The shape-only log (input shape only, never the
+        // content) proves on the next live voice turn whether the blob
+        // carried a URL at all.
+        const extractedAudioUrl = extractQuizAudioUrl(text);
+        const rawBotcakeText = String(text ?? "");
+        if (rawBotcakeText.length > 100 && !/^https?:\/\/\S+$/u.test(rawBotcakeText.trim())) {
+          console.log("botcake audio extract", JSON.stringify({ textLen: rawBotcakeText.length, embeddedAudioUrl: Boolean(extractedAudioUrl) }));
+        }
+        const audioText = extractedAudioUrl ?? text;
+        const turnKind = input.payload ? "payload" : (extractedAudioUrl ? "audio" : botcakeTextTurnKind(text));
         if (turnKind === "audio") {
-          plan = await planFor.text(text, input.psid, null);
+          plan = await planFor.text(audioText, input.psid, null);
         }
         // Guarded by !plan: an audio URL the quiz consumed above must
         // not be overwritten by the image branch.

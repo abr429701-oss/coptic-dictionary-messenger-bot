@@ -214,6 +214,19 @@ export function isQuizAudioUrlText(text) {
   return /\.(?:mp4|m4a|aac|ogg|opus|webm|wav)(?:[?#]|$)/iu.test(raw);
 }
 
+// An audio URL EMBEDDED in a longer text (Botcake forwards some voice
+// notes as a garbled blob, not a bare URL — live 29 Nov 2026: a 452-char
+// plain text, textIsUrl false). Same audio-extension signal as
+// isQuizAudioUrlText, no host restriction. Handles JSON-escaped slashes
+// (\/ → /); the match stops at whitespace, quotes, backslash, }, ]
+// or <. Returns the first audio URL found, or null.
+const QUIZ_AUDIO_URL_EMBEDDED_RE = /https?:\/\/[^\s"'\\}\]<]+?\.(?:mp4|m4a|aac|ogg|opus|webm|wav)(?:[?#][^\s"'\\}\]<]*)?(?=[\s"'\\}\]<]|$)/iu;
+export function extractQuizAudioUrl(text) {
+  const raw = String(text ?? "").replace(/\\\//gu, "/");
+  const match = QUIZ_AUDIO_URL_EMBEDDED_RE.exec(raw);
+  return match ? match[0] : null;
+}
+
 // The exam code check, exactly like Google's "matches" validation
 // (full-string match against the alternation of allowed codes) — a
 // verbatim port of the web app's codeMatches(). If the pattern is too
