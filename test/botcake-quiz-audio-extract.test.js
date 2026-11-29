@@ -143,3 +143,22 @@ test("blob with no audio URL downloads nothing and the wait stays open", async (
   assert.equal(quiz?.wordIndex, 0, "still on word 0");
   assert.equal(quiz?.awaiting, "record", "still awaiting the recording");
 });
+
+test("blob with escaped & separators decodes them before the download (Bad URL timestamp, live 29 Nov 2026)", async () => {
+  // Live: the CDN answered 403 "Bad URL timestamp" — the extracted URL
+  // carried "&amp;" / "\u0026" in place of "&", so the "oe" timestamp
+  // param never parsed. The download must hit the CLEAN url.
+  for (const blob of [
+    '{\"mid\":\"m_test789\",\"attachments\":[{\"type\":\"audio\",\"payload\":{\"url\":\"https:\\/\\/cdn.test\\/voice.mp4?oh=abc&amp;x=1\"}}],\"text\":\"Voice message sent from Messenger\"}',
+    '{\"mid\":\"m_test790\",\"attachments\":[{\"type\":\"audio\",\"payload\":{\"url\":\"https:\\/\\/cdn.test\\/voice.mp4?oh=abc\\u0026x=1\"}}],\"text\":\"Voice message sent from Messenger\"}',
+  ]) {
+    const kv = fakeKv();
+    seedRecordWait(kv);
+    const calls = [];
+    await postBotcake({ psid: PSID, text: blob }, kv, calls);
+    const downloads = calls.filter((c) => c.url === AUDIO_URL);
+    assert.equal(downloads.length, 1, "the recording download fetched the decoded audio URL");
+    assert.ok(!calls.some((c) => c.url.includes("&amp;") || c.url.includes("\\u0026")), "no escaped separator reached the download");
+    assert.equal(storedQuiz(kv)?.wordIndex, 1, "the quiz advanced");
+  }
+});

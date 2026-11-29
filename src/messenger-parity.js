@@ -223,7 +223,16 @@ export function isQuizAudioUrlText(text) {
 // or <. Returns the first audio URL found, or null.
 const QUIZ_AUDIO_URL_EMBEDDED_RE = /https?:\/\/[^\s"'\\}\]<]+?\.(?:mp4|m4a|aac|ogg|opus|webm|wav)(?:[?#][^\s"'\\}\]<]*)?(?=[\s"'\\}\]<]|$)/iu;
 export function extractQuizAudioUrl(text) {
-  const raw = String(text ?? "").replace(/\\\//gu, "/");
+  // The blob Botcake forwards can escape the URL's "&" separators:
+  // "&amp;" (HTML) or "\u0026" (JSON unicode). Either one leaves the
+  // extracted URL with a broken query string — the CDN then sees no
+  // "oe" timestamp and answers 403 "Bad URL timestamp" (proven live
+  // 29 Nov 2026). Decode both (twice, for double-escaping) before
+  // matching, like the JSON-escaped slashes below.
+  let raw = String(text ?? "").replace(/\\\//gu, "/");
+  for (let i = 0; i < 2; i++) {
+    raw = raw.replace(/\\u0026/gu, "&").replace(/&amp;/gu, "&");
+  }
   const match = QUIZ_AUDIO_URL_EMBEDDED_RE.exec(raw);
   return match ? match[0] : null;
 }
