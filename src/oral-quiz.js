@@ -105,17 +105,21 @@ export const QUIZ_DATA_PATH = "/quiz-data";
 export const QUIZ_PROGRESS_PATH = "/quiz-progress";
 export const QUIZ_DONE_PATH = "/quiz-done";
 
-// One endpoint call (GET or POST with a JSON body). Never throws:
-// null on any failure (no secret, network error, non-2xx,
-// unparsable body) — the caller treats it as "quiz unavailable" /
-// "shared state unreachable" (fail open). No AbortSignal in the init:
-// the service binding rejects it.
-async function quizEndpointCall(path, { method = "GET", body = null, baseUrl, secret, fetchImpl } = {}) {
+// One endpoint call (GET or POST with a JSON body). The detailed
+// form reports WHY a call failed ({ data, error }) so a caller that
+// must decide on fresh data can log the actual error and fall back
+// to a cached value instead of failing silently; the plain form
+// keeps the old contract (null on any failure — fail open). No
+// AbortSignal in the init: the service binding rejects it, so a
+// timeout (opts.timeoutMs) is a Promise.race that leaves the
+// in-flight call alone. The error string never carries the secret.
+async function quizEndpointCallDetailed(path, { method = "GET", body = null, baseUrl, secret, fetchImpl, timeoutMs = 0 } = {}) {
   const key = String(secret ?? "").trim();
-  if (!key) return null;
+  if (!key) return { data: null, error: "no secret configured" };
   const fetchFn = fetchImpl ?? globalThis.fetch;
+  let timer = null;
   try {
-    const resp = await fetchFn(`${String(baseUrl ?? QUIZ_DATA_BASE_URL).replace(/\/$/, "")}${path}`, {
+    const call = fetchFn(`${String(baseUrl ?? QUIZ_DATA_BASE_URL).replace(/\/$/, "")}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${key}`,
@@ -123,22 +127,56 @@ async function quizEndpointCall(path, { method = "GET", body = null, baseUrl, se
       },
       ...(body != null ? { body: JSON.stringify(body) } : {}),
     });
-    if (!resp?.ok) return null;
-    try { return await resp.json(); } catch { return null; }
-  } catch {
-    return null;
+    let resp;
+    if (Number(timeoutMs) > 0) {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timeout after ${Number(timeoutMs)}ms`)), Number(timeoutMs));
+      });
+      try {
+        resp = await Promise.race([call, timeout]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } else {
+      resp = await call;
+    }
+    if (!resp?.ok) return { data: null, error: `HTTP ${resp?.status ?? "unknown"}` };
+    try {
+      return { data: await resp.json(), error: null };
+    } catch {
+      return { data: null, error: "unparsable body" };
+    }
+  } catch (error) {
+    return { data: null, error: error instanceof Error ? error.message : "unknown error" };
   }
+}
+
+async function quizEndpointCall(path, opts = {}) {
+  const { data } = await quizEndpointCallDetailed(path, opts);
+  return data;
 }
 
 // Lessons with quiz data: [{lessonId, lessonTitle, wordCount}].
 // Null when the endpoint cannot be reached (the menu then shows no
-// quiz button — never a stale list).
+// quiz button — never a stale list). The detailed form also reports
+// the failure reason ({ lessons, error }) for callers that fall back
+// to a cache and must log the actual error.
 export async function listQuizLessons(opts = {}) {
-  const data = await quizEndpointCall(QUIZ_DATA_PATH, opts);
-  if (!data || data.ok !== true || !Array.isArray(data.lessons)) return null;
-  return data.lessons
-    .filter((l) => l?.lessonId)
-    .map((l) => ({ lessonId: String(l.lessonId), lessonTitle: String(l.lessonTitle ?? l.lessonId), wordCount: Number(l.wordCount ?? 0) }));
+  const { lessons } = await listQuizLessonsDetailed(opts);
+  return lessons;
+}
+
+export async function listQuizLessonsDetailed(opts = {}) {
+  const { data, error } = await quizEndpointCallDetailed(QUIZ_DATA_PATH, opts);
+  if (!data || data.ok !== true || !Array.isArray(data.lessons)) {
+    return { lessons: null, error: error ?? "bad /quiz-data response" };
+  }
+  return {
+    lessons: data.lessons
+      .filter((l) => l?.lessonId)
+      .map((l) => ({ lessonId: String(l.lessonId), lessonTitle: String(l.lessonTitle ?? l.lessonId), wordCount: Number(l.wordCount ?? 0) })),
+    error: null,
+  };
 }
 
 // A valid new-shape word: one single voice as base64 + a correct slot

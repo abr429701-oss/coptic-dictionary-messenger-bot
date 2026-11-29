@@ -24,6 +24,7 @@ import {
   QUIZ_DATA_BASE_URL,
   QUIZ_DATA_PATH,
   listQuizLessons,
+  listQuizLessonsDetailed,
   fetchQuizLesson,
   quizLessonWord,
   quizTotalMarks,
@@ -296,6 +297,127 @@ test("listQuizLessons + fetchQuizLesson call the endpoint with the Bearer secret
   assert.equal(QUIZ_DATA_BASE_URL, "https://coptic-dictionary-bot.abr429701.workers.dev");
   assert.equal(QUIZ_DATA_PATH, "/quiz-data");
 });
+
+test("listQuizLessonsDetailed reports the failure reason; a hanging fetch times out", async () => {
+  const down = makeBindingFetch({ quizDown: true });
+  const downOpts = { baseUrl: "https://telegram.test", secret: "s", fetchImpl: down };
+  assert.deepEqual(await listQuizLessonsDetailed(downOpts), { lessons: null, error: "HTTP 500" });
+  const binding = makeBindingFetch();
+  const okOpts = { baseUrl: "https://telegram.test", secret: "s", fetchImpl: binding };
+  const ok = await listQuizLessonsDetailed(okOpts);
+  assert.equal(ok.error, null);
+  assert.equal(ok.lessons[0].lessonId, ORAL_QUIZ_LESSON_ID);
+  const hanging = await listQuizLessonsDetailed({
+    baseUrl: "https://telegram.test",
+    secret: "s",
+    fetchImpl: async () => new Promise(() => {}),
+    timeoutMs: 10,
+  });
+  assert.equal(hanging.lessons, null);
+  assert.match(hanging.error, /timeout after 10ms/);
+});
+
+// ---------------------------------------------------------------------------
+// Lesson-open refresh (29 Nov 2026 radical fix): the quiz button must
+// appear the moment quiz data exists — a fresh-but-stale cache never
+// hides it. Helpers: a DO-backed adminStore pre-seeded with a cached
+// /quiz-data list, and a console.error capture (a failed refresh must
+// be logged, not silent).
+// ---------------------------------------------------------------------------
+
+function makeAdminStore(seed = {}) {
+  const map = new Map(Object.entries(seed));
+  return {
+    get: async (key) => map.get(String(key)) ?? null,
+    put: async (key, value) => { map.set(String(key), value); return true; },
+    del: async (key) => map.delete(String(key)),
+    map,
+  };
+}
+
+const QUIZ_CACHE_KEY = "oral:quiz-lessons-cache";
+const QUIZ_LESSON_ENTRY = { lessonId: ORAL_QUIZ_LESSON_ID, lessonTitle: "الدرس الاول", wordCount: 2 };
+
+function quizListCalls(binding) {
+  return binding.calls.filter((c) => c.url.includes("/quiz-data") && !c.url.includes("lesson="));
+}
+
+test("lesson open with a FRESH-but-EMPTY cache re-fetches inline and the quiz button shows", async () => {
+  // The reported bug: the word was recorded after the cache was
+  // written, so the fresh cache said "no quiz data" and the button
+  // was missing for the whole 5-min window.
+  const binding = makeBindingFetch();
+  const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now(), lessons: [] } });
+  const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
+  const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(quizListCalls(binding).length, 1, "fresh fetch inline on lesson open despite a fresh cache");
+  assert.ok(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON), "quiz button appears the moment data exists");
+  assert.deepEqual(store.map.get(QUIZ_CACHE_KEY).lessons, [QUIZ_LESSON_ENTRY], "cache rewritten with the fresh list");
+});
+
+test("lesson open with a STALE cache that misses this lesson re-fetches inline and the button shows", async () => {
+  const binding = makeBindingFetch();
+  const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now() - 10 * 60 * 1000, lessons: [{ lessonId: "m_learn_l1_04", lessonTitle: "الدرس الرابع", wordCount: 0 }] } });
+  const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
+  const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(quizListCalls(binding).length, 1, "stale cache triggers a fresh fetch");
+  assert.ok(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON));
+});
+
+test("lesson open with a cache that already lists the lesson does NOT re-fetch", async () => {
+  const binding = makeBindingFetch();
+  const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now(), lessons: [QUIZ_LESSON_ENTRY] } });
+  const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
+  const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(quizListCalls(binding).length, 0, "no fetch when the cached list already has the lesson");
+  assert.ok(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON));
+});
+
+test("failed refresh falls back to the cached list and logs the actual error", async () => {
+  const logged = [];
+  const origError = console.error;
+  console.error = (...args) => { logged.push(args.map((a) => String(a)).join(" ")); };
+  try {
+    // Stale cache WITHOUT the lesson + down endpoint: the refresh
+    // fails, the lesson falls back to the cached list (no button —
+    // the cache genuinely has no data for it), the failure is logged
+    // instead of silent, and the failed refresh does NOT clobber the
+    // cache with null.
+    const stale = { at: Date.now() - 10 * 60 * 1000, lessons: [{ lessonId: "m_learn_l1_04", lessonTitle: "الدرس الرابع", wordCount: 0 }] };
+    const binding = makeBindingFetch({ quizDown: true });
+    const store = makeAdminStore({ [QUIZ_CACHE_KEY]: stale });
+    const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
+    const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    assert.equal(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON), false, "no data, no button");
+    assert.ok(logged.some((line) => line.includes("quiz list refresh failed") && line.includes("HTTP 500")), `error logged, got: ${JSON.stringify(logged)}`);
+    assert.deepEqual(store.map.get(QUIZ_CACHE_KEY), stale, "failed refresh leaves the cache untouched");
+    // Empty cache + down endpoint: no button, but the failure is
+    // still logged (not a silent miss).
+    logged.length = 0;
+    const binding2 = makeBindingFetch({ quizDown: true });
+    const parity2 = makeParity({ bindingFetch: binding2 });
+    const noData = await parity2.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    assert.equal(lastQuickReplies(noData).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
+    assert.ok(logged.some((line) => line.includes("quiz list refresh failed") && line.includes("HTTP 500")));
+    // Stale cache WITH the lesson + down endpoint: the decision is
+    // already answerable from the cache, so no fetch is attempted and
+    // the button shows with zero refresh.
+    logged.length = 0;
+    const binding3 = makeBindingFetch({ quizDown: true });
+    const store3 = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now() - 10 * 60 * 1000, lessons: [QUIZ_LESSON_ENTRY] } });
+    const parity3 = makeParity({ bindingFetch: binding3, overrides: { adminStore: store3 } });
+    const cached = await parity3.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    assert.equal(quizListCalls(binding3).length, 0, "no refresh when the cache already answers the question");
+    assert.ok(lastQuickReplies(cached).some((r) => r.title === ORAL_QUIZ_BUTTON));
+    assert.equal(logged.length, 0, "nothing failed, nothing logged");
+  } finally {
+    console.error = origError;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Shared cross-bot state client (/quiz-progress + /quiz-done)
+// ---------------------------------------------------------------------------
 
 test("endpoint client returns null on no-lesson, on a down endpoint, on no secret, on a throw", async () => {
   const down = makeBindingFetch({ quizDown: true });

@@ -92,7 +92,7 @@ import {
   ORAL_QUIZ_LESSON_ID,
   ORAL_QUIZ_CANCEL_TEXT,
   ORAL_QUIZ_UNAVAILABLE_TEXT,
-  listQuizLessons,
+  listQuizLessonsDetailed,
   fetchQuizLesson,
   quizTotalMarks,
   quizScore,
@@ -1543,9 +1543,15 @@ export function createMessengerParity(deps = {}) {
     // Oral quiz entry (admin-only trial, 2026-11-29; user order 29 Nov):
     // ONLY here, inside the lesson view — never in the level menu.
     // A quick reply alongside the lesson's nav, only when the live
-    // /quiz-data list says this lesson has quiz data.
+    // /quiz-data list says this lesson has quiz data. The check is
+    // FRESH, not the 5-min cache: if the cached list is stale, empty,
+    // or simply does not list this lesson, the list is re-fetched
+    // inline (binding, ~5 s timeout) before deciding, so the button
+    // appears the moment quiz data exists — no waiting window, ever.
+    // A failed refresh logs the actual error and falls back to the
+    // cached value (see listQuizLessonsForLesson).
     if (isAdmin(senderId)) {
-      const quizLessons = await listQuizLessonsCached();
+      const quizLessons = await listQuizLessonsForLesson(lessonId);
       if (Array.isArray(quizLessons) && quizLessons.some((l) => l.lessonId === lessonId)) {
         navItems.push({ title: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lessonId}` });
       }
@@ -1582,26 +1588,69 @@ export function createMessengerParity(deps = {}) {
   // plan task ("oralquiz-grade") — see executeMessengerTask. Shared
   // progress/completion (by student code) are POSTed inline via the
   // binding (fast internal calls, fail open) — progress after each
-  // solved word, done at quiz end.
+  // solved word, done at quiz end. Lesson-view visibility: the list
+  // is cached 5 min, but sendLesson re-fetches FRESH inline when the
+  // cached list does not include the lesson being opened, so the
+  // button appears the moment quiz data exists (see
+  // listQuizLessonsForLesson); a failed refresh logs the error and
+  // falls back to the cached value.
 
   const quizDataOpts = () => ({ baseUrl: getcodeRegistryBaseUrl, secret: getcodeRegistrySecret, fetchImpl: registryFetchImpl ?? fetchImpl });
 
   const QUIZ_LESSONS_CACHE_KEY = "oral:quiz-lessons-cache";
   const QUIZ_LESSONS_CACHE_TTL_MS = 5 * 60 * 1000;
+  // Fresh inline refresh, ~5 s timeout (no AbortSignal — the service
+  // binding rejects it, so the timeout is a race, not a cancel).
+  const QUIZ_LESSONS_REFRESH_TIMEOUT_MS = 5 * 1000;
 
-  async function listQuizLessonsCached() {
+  // Read the cached list (fresh or stale) without fetching. Null when
+  // nothing usable is cached.
+  async function readQuizLessonsCache() {
     try {
       const cached = await safeCall(store.get, QUIZ_LESSONS_CACHE_KEY);
-      if (cached && typeof cached === "object" && Array.isArray(cached.lessons) && Date.now() - Number(cached.at ?? 0) < QUIZ_LESSONS_CACHE_TTL_MS) {
-        return cached.lessons;
-      }
-    } catch { /* a stale cache never blocks a fresh fetch */ }
-    const lessons = await listQuizLessons(quizDataOpts());
+      if (cached && typeof cached === "object" && Array.isArray(cached.lessons)) return cached;
+    } catch { /* a broken cache read never blocks the lesson view */ }
+    return null;
+  }
+
+  // Fresh fetch of the /quiz-data list via the binding. On success the
+  // cache is rewritten and the lessons returned; on failure the actual
+  // error is LOGGED (a silent miss hid the stale-button bug) and null
+  // is returned — the caller falls back to the cached value.
+  async function refreshQuizLessons() {
+    const { lessons, error } = await listQuizLessonsDetailed({ ...quizDataOpts(), timeoutMs: QUIZ_LESSONS_REFRESH_TIMEOUT_MS });
     if (lessons) {
       try { await safeCall(store.put, QUIZ_LESSONS_CACHE_KEY, { at: Date.now(), lessons }); } catch { /* the cache is best-effort */ }
       return lessons;
     }
+    console.error("Messenger quiz list refresh failed", error ?? "unknown error");
     return null;
+  }
+
+  async function listQuizLessonsCached() {
+    const cached = await readQuizLessonsCache();
+    if (cached && Date.now() - Number(cached.at ?? 0) < QUIZ_LESSONS_CACHE_TTL_MS) {
+      return cached.lessons;
+    }
+    return (await refreshQuizLessons()) ?? cached?.lessons ?? null;
+  }
+
+  // Lesson-open check (29 Nov 2026, radical fix for the missing quiz
+  // button): a fresh cache that does not list THIS lesson is stale
+  // for this decision — the admin may have recorded the word after
+  // the cache was written. So: cached list that includes the lesson
+  // → use it, no fetch; anything else (stale, empty, or missing this
+  // lesson) → fetch FRESH inline before deciding. On a failed
+  // refresh the cached value is the fallback (the button then stays
+  // hidden, but the failure is logged, not silent). The background
+  // 5-min cache refresh (listQuizLessonsCached, level menu) is
+  // unchanged.
+  async function listQuizLessonsForLesson(lessonId) {
+    const cached = await readQuizLessonsCache();
+    if (Array.isArray(cached?.lessons) && cached.lessons.some((l) => l.lessonId === lessonId)) {
+      return cached.lessons;
+    }
+    return (await refreshQuizLessons()) ?? cached?.lessons ?? null;
   }
 
   // One word turn: the word (with its single voice + fixed correctSlot)
