@@ -1394,7 +1394,7 @@ export default {
           const navDir = messengerListNavDirection(query);
           if (navDir !== 0 && senderId != null) {
             const parityState = await messengerParityLoadState(env, senderId);
-            const flowActive = Boolean(parityState?.certAwaiting || parityState?.getcodeStep || parityState?.examAwaiting || parityState?.pendingBroadcast || parityState?.pendingConfirm || parityState?.recordPick);
+            const flowActive = Boolean(parityState?.certAwaiting || parityState?.getcodeStep || parityState?.examAwaiting || parityState?.pendingBroadcast || parityState?.pendingConfirm || parityState?.recordPick || parityState?.oralQuiz);
             if (!flowActive && !parityState?.lastLessonId) {
               const dictList = await getMessengerLastList(env, senderId);
               const menuAt = parityState?.menuList ? Number(parityState.menuListAt ?? 0) : 0;
@@ -1406,7 +1406,7 @@ export default {
           const folded = messengerNormalizeDigits(String(query ?? "").trim());
           if (/^\d+$/u.test(folded) && senderId != null) {
             const parityState = await messengerParityLoadState(env, senderId);
-            const flowActive = Boolean(parityState?.certAwaiting || parityState?.getcodeStep || parityState?.examAwaiting || parityState?.pendingBroadcast || parityState?.pendingConfirm || parityState?.recordPick);
+            const flowActive = Boolean(parityState?.certAwaiting || parityState?.getcodeStep || parityState?.examAwaiting || parityState?.pendingBroadcast || parityState?.pendingConfirm || parityState?.recordPick || parityState?.oralQuiz);
             if (!flowActive) {
               const dictList = await getMessengerLastList(env, senderId);
               const menuAt = parityState?.menuList ? Number(parityState.menuListAt ?? 0) : 0;

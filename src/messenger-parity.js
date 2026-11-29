@@ -88,6 +88,29 @@ import { parseScheduleTime, formatCairoDateTime } from "./schedule-time.js";
 import { PARKED_DISPATCH_MESSAGES } from "./dispatch-commands.js";
 import { listRecordedVoiceIds, recordedManifestFilename } from "./neural-voice.js";
 import {
+  ORAL_QUIZ_BUTTON,
+  ORAL_QUIZ_LESSON_ID,
+  ORAL_QUIZ_CANCEL_TEXT,
+  ORAL_QUIZ_UNAVAILABLE_TEXT,
+  listQuizLessons,
+  fetchQuizLesson,
+  quizLessonWord,
+  quizTotalMarks,
+  shuffleQuizOrder,
+  newQuizState,
+  quizWordMessages,
+  parseQuizAnswer,
+  quizAnswerReaskText,
+  quizAnswerFeedbackText,
+  quizRejectedText,
+  quizFinalText,
+  quizAlreadyDoneText,
+  saveOralQuizResult,
+  quizLessonCompleted,
+  validateQuizRecording,
+} from "./oral-quiz.js";
+import { buildShafawyGrade } from "./shafawy-sheet.js";
+import {
   RECORDED_OVERLAY_KEY,
   RECORDED_R2_PREFIX,
   MAX_RECORD_BYTES,
@@ -174,6 +197,17 @@ export function getCodePhoneValidMsgr(phone) {
 
 export function isCertCodeShape(code) {
   return /^\d{6,10}$/u.test(foldDigits(String(code ?? "").trim()));
+}
+
+// A bare audio URL as a text message (Botcake forwards some
+// attachments as their CDN URL as text, like photos): an MP4/M4A/AAC/
+// OGG voice-note link. Used only while an oral quiz awaits a
+// recording — the URL is downloaded + validated exactly like a webhook
+// audio attachment.
+export function isQuizAudioUrlText(text) {
+  const raw = String(text ?? "").trim();
+  if (!/^https?:\/\/\S+$/u.test(raw)) return false;
+  return /\.(?:mp4|m4a|aac|ogg|opus|webm|wav)(?:[?#]|$)/iu.test(raw);
 }
 
 // The exam code check, exactly like Google's "matches" validation
@@ -287,14 +321,21 @@ export function finalExamText(level) {
 
 // Level menu items in Telegram's order (buildLearnMenus): get-code (L1
 // only, at the very top), lessons in order, certificate ABOVE back/home,
-// search, then back + home last.
-export function levelMenuItems(levelId, levels = LEARN_LEVELS) {
+// search, then back + home last. The oral-quiz button (admin-only trial,
+// 2026-11-29) sits right after its lesson — only when the live
+// /quiz-data list says the lesson has quiz data (opts.quizLessonIds),
+// so /addquiz builder lessons show up with no re-deploy. Non-admins
+// never see it (opts.admin).
+export function levelMenuItems(levelId, levels = LEARN_LEVELS, { admin = false, quizLessonIds = null } = {}) {
   const level = findLevel(levelId, levels);
   if (!level) return null;
   const items = [];
   if (levelId === "m_learn_l1") items.push({ type: "getcode", label: "الحصول على الرقم الكودي", payload: "learn|getcode" });
   for (const lesson of level.lessons) {
     items.push({ type: "lesson", lessonId: lesson.id, label: lesson.title, payload: `learn|lesson:${lesson.id}` });
+    if (admin && quizLessonIds?.has(lesson.id)) {
+      items.push({ type: "oralquiz", lessonId: lesson.id, label: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lesson.id}` });
+    }
   }
   items.push({
     type: "finalexam",
@@ -369,10 +410,10 @@ export function levelsText(levels = LEARN_LEVELS, appUrl = LEARN_APP_URL) {
   return directLines(lines.join("\n"));
 }
 
-export function levelMenuText(levelId, levels = LEARN_LEVELS) {
+export function levelMenuText(levelId, levels = LEARN_LEVELS, opts = {}) {
   const level = findLevel(levelId, levels);
   if (!level) return null;
-  const items = levelMenuItems(levelId, levels);
+  const items = levelMenuItems(levelId, levels, opts);
   const lines = [`🎓 ${level.title} — اختر:`, "أرسل رقمًا للاختيار، أو اضغط على الدرس.", ""];
   items.forEach((item, i) => lines.push(`${i + 1}. ${item.label}`));
   return directLines(lines.join("\n"));
@@ -711,8 +752,8 @@ export function formatLiveForward({ name, psid, at, kind, text }) {
 //   na       — inherently Telegram-only: listed explicitly with a reason,
 //              never silently dropped.
 //
-// Counts (see ADMIN_AUDIT / adminAuditCounts()): impl 249, dispatch 12,
-// na 74 = 335 (332 Telegram commands + 3 Messenger extras).
+// Counts (see ADMIN_AUDIT / adminAuditCounts()): impl 250, dispatch 12,
+// na 74 = 336 (332 Telegram commands + 4 Messenger extras).
 // ---------------------------------------------------------------------------
 
 export const ADMIN_CATEGORIES = [
@@ -850,7 +891,7 @@ export const ADMIN_DISPATCH_COMMANDS = new Set([
   "search", "random",
 ]);
 
-// The 3 Messenger extras beyond the 332 Telegram commands.
+// The 4 Messenger extras beyond the 332 Telegram commands.
 export const ADMIN_MESSENGER_EXTRAS = [
   { command: "reload", category: "messenger", status: "impl", reason: "تقرير تحديث البيانات (إضافة من منفذ واتساب)" },
   { command: "bans", category: "messenger", status: "impl", reason: "اسم مختصر لـ /banlist" },
@@ -859,6 +900,10 @@ export const ADMIN_MESSENGER_EXTRAS = [
   // is NOT in any category list or menu; it lives here only so it is
   // admin-gated (ADMIN_COMMANDS) and silent for non-admins.
   { command: "resetcode", category: "messenger", status: "impl", reason: "مسح الرقم الكودي المسجّل لإعادة اختبار تدفق الرقم الكودي (أدمن فقط، مخفي)" },
+  // /oralquiz (29 Nov 2026): oral quiz — admin-only trial on Messenger.
+  // It is NOT in any category list or menu; it lives here only so it is
+  // admin-gated (ADMIN_COMMANDS) and silent for non-admins.
+  { command: "oralquiz", category: "messenger", status: "impl", reason: "اختبار الشفوي — تجربة الأدمن فقط (نفس الأمر في تيليجرام)" },
 ];
 
 // The full audit: one row per command. Status: impl | dispatch | na.
@@ -1220,6 +1265,7 @@ export function createMessengerParity(deps = {}) {
     examAwaiting: undefined, copticNameAwaiting: undefined,
     pendingBroadcast: undefined, pendingConfirm: undefined, menuList: undefined,
     recordState: undefined, recordPick: undefined, scheduleFlow: undefined,
+    oralQuiz: undefined,
   };
 
   // Shared get-code registry call options (28 Nov 2026): the Telegram
@@ -1341,8 +1387,28 @@ export function createMessengerParity(deps = {}) {
   // payload: { url } }. Returns a plan, or null when the message is not
   // a recording turn.
   async function handleAudio(senderId, attachment) {
-    if (!isAdmin(senderId)) return emptyPlan();
     const state = await load(senderId);
+    // Oral quiz recording (admin-only trial): a voice while the quiz
+    // awaits a recording — checked before the /record flow, which owns
+    // every other voice. A non-admin's stale quiz wait is dropped
+    // silently (state cleared, then the usual non-admin silence).
+    if (state.oralQuiz) {
+      if (!isAdmin(senderId)) {
+        await commit(senderId, state, { oralQuiz: undefined });
+        return emptyPlan();
+      }
+      if (state.oralQuiz.awaiting !== "record") {
+        return textPlan("🎙 جاوب على السؤال الأول — ابعت رقم النطق الصح (١ أو ٢ أو ٣).");
+      }
+      const audioUrl = attachment?.type === "audio" ? attachment?.payload?.url : null;
+      if (!audioUrl || typeof audioUrl !== "string") {
+        return textPlan("⚠️ لم يصل أي ملف صوتي. أرسل التسجيل كرسالة صوتية.");
+      }
+      const quizBytes = await downloadQuizRecording(audioUrl);
+      if (!quizBytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
+      return handleOralQuizRecordingBytes(senderId, state, quizBytes);
+    }
+    if (!isAdmin(senderId)) return emptyPlan();
     const rec = state.recordState;
     if (!rec?.id) {
       return textPlan("🎙️ لبدء التسجيل أرسل /record (أو /record_choose لاختيار كلمة).");
@@ -1417,9 +1483,13 @@ export function createMessengerParity(deps = {}) {
   }
 
   async function levelMenuPlan(senderId, state, levelId) {
-    const items = levelMenuItems(levelId, learnLevels);
+    // Quiz-button visibility comes from the live /quiz-data list
+    // (cached 5 min in the DO); non-admins never see the button.
+    const quizLessonIds = isAdmin(senderId) ? new Set((await listQuizLessonsCached())?.map((l) => l.lessonId) ?? []) : null;
+    const menuOpts = { admin: isAdmin(senderId), quizLessonIds };
+    const items = levelMenuItems(levelId, learnLevels, menuOpts);
     if (!items) return textPlan("⚠️ المستوى غير موجود. أرسل /learn لعرض المستويات.");
-    const plan = textPlan(levelMenuText(levelId, learnLevels));
+    const plan = textPlan(levelMenuText(levelId, learnLevels, menuOpts));
     plan.menuList = { kind: "level", levelId, items };
     await commit(senderId, state, { menuList: plan.menuList });
     return withQuickRepliesOnLast(plan, items);
@@ -1482,6 +1552,163 @@ export function createMessengerParity(deps = {}) {
     });
     const out = { texts, voiceUrl: null, attachments };
     return withQuickRepliesOnLast(out, navItems);
+  }
+
+  // -- oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29) --------
+  // Telegram twin (src/oral-quiz.js + the Shafawy grade POST): the
+  // student hears 3 pronunciations per word (separate voices, shuffled
+  // slots), answers with a number, then records the word. 2 marks per
+  // word. Data comes ONLY from the Telegram Worker's live /quiz-data
+  // endpoint — the bundled lesson AND every /addquiz builder lesson,
+  // always current. The lesson list is cached in the DO for 5 minutes
+  // so a menu open is not a fetch every time; the full lesson is
+  // fetched once per word turn (the audio is ~115 KB and never lives
+  // in the quiz state — the DO value limit is 128 KB). The word's
+  // voices ride a plan task ("oralquiz-word") and the grade rides a
+  // plan task ("oralquiz-grade") — see executeMessengerTask.
+
+  const quizDataOpts = () => ({ baseUrl: getcodeRegistryBaseUrl, secret: getcodeRegistrySecret, fetchImpl: registryFetchImpl ?? fetchImpl });
+
+  const QUIZ_LESSONS_CACHE_KEY = "oral:quiz-lessons-cache";
+  const QUIZ_LESSONS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+  async function listQuizLessonsCached() {
+    try {
+      const cached = await safeCall(store.get, QUIZ_LESSONS_CACHE_KEY);
+      if (cached && typeof cached === "object" && Array.isArray(cached.lessons) && Date.now() - Number(cached.at ?? 0) < QUIZ_LESSONS_CACHE_TTL_MS) {
+        return cached.lessons;
+      }
+    } catch { /* a stale cache never blocks a fresh fetch */ }
+    const lessons = await listQuizLessons(quizDataOpts());
+    if (lessons) {
+      try { await safeCall(store.put, QUIZ_LESSONS_CACHE_KEY, { at: Date.now(), lessons }); } catch { /* the cache is best-effort */ }
+      return lessons;
+    }
+    return null;
+  }
+
+  // One word turn: shuffle the 3 variants fresh, store the new order
+  // in the state, and return the task plan (voices + captions +
+  // question, sent directly by the task executor). The plan's texts
+  // stay empty — the envelope carries no voices.
+  async function sendQuizWord(senderId, state, quizState, lesson) {
+    const word = quizLessonWord(lesson, quizState.words[quizState.wordIndex]?.wordId, quizState.wordIndex);
+    if (!word) {
+      await commit(senderId, state, { oralQuiz: undefined });
+      return textPlan(ORAL_QUIZ_UNAVAILABLE_TEXT);
+    }
+    const { order, correctPos } = shuffleQuizOrder();
+    const next = { ...quizState, order, correctPos, awaiting: "answer" };
+    await commit(senderId, state, { oralQuiz: next });
+    return { texts: [], voiceUrl: null, task: { type: "oralquiz-word", messages: quizWordMessages(word, order) } };
+  }
+
+  async function startOralQuiz(senderId, state, lessonId) {
+    if (!isAdmin(senderId)) return emptyPlan();
+    const id = String(lessonId ?? ORAL_QUIZ_LESSON_ID);
+    const lesson = await fetchQuizLesson(id, quizDataOpts());
+    if (!lesson) {
+      await commit(senderId, state, { oralQuiz: undefined });
+      return textPlan(ORAL_QUIZ_UNAVAILABLE_TEXT);
+    }
+    // One-attempt gate (admin exempt — the trial is admin-only, so
+    // this is dormant until the quiz opens to students).
+    const done = await quizLessonCompleted(store, senderId, id);
+    if (done) return textPlan(quizAlreadyDoneText(lesson.lessonTitle, done.score, done.total));
+    const quizState = newQuizState({
+      lessonId: id,
+      lessonTitle: lesson.lessonTitle,
+      words: lesson.words,
+      wordIndex: 0,
+      awaiting: "answer",
+      marks: [],
+    });
+    return sendQuizWord(senderId, state, quizState, lesson);
+  }
+
+  async function handleOralQuizAnswer(senderId, state, text) {
+    const quizState = state.oralQuiz;
+    const chosen = parseQuizAnswer(text);
+    if (chosen == null) return textPlan(quizAnswerReaskText());
+    const word = quizState.words[quizState.wordIndex]?.word ?? "";
+    const marks = [...(quizState.marks ?? [])];
+    marks[quizState.wordIndex] = { answer: chosen === quizState.correctPos ? 1 : 0, record: 0 };
+    await commit(senderId, state, { oralQuiz: { ...quizState, marks, awaiting: "record" } });
+    return textPlan(quizAnswerFeedbackText(word, chosen, quizState.correctPos));
+  }
+
+  // One validated recording: mark it, then advance to the next word
+  // (re-fetching the lesson for the next word's audio) or finish.
+  async function handleOralQuizRecordingBytes(senderId, state, bytes) {
+    const quizState = state.oralQuiz;
+    const word = quizState.words[quizState.wordIndex]?.word ?? "";
+    const check = validateQuizRecording(bytes);
+    if (!check.ok) return textPlan(quizRejectedText(word, check.reason));
+    const marks = [...(quizState.marks ?? [])];
+    const current = marks[quizState.wordIndex] ?? { answer: 0, record: 0 };
+    marks[quizState.wordIndex] = { ...current, record: 1 };
+    const score = marks.reduce((sum, m) => sum + (m?.answer ?? 0) + (m?.record ?? 0), 0);
+    const total = quizTotalMarks(quizState.words);
+    const nextIndex = quizState.wordIndex + 1;
+    if (nextIndex < quizState.words.length) {
+      const lesson = await fetchQuizLesson(quizState.lessonId, quizDataOpts());
+      if (!lesson) {
+        await commit(senderId, state, { oralQuiz: undefined });
+        return textPlan("⚠️ تعذّر تحميل نطق الكلمة التالية — أرسل /oralquiz من جديد.");
+      }
+      return sendQuizWord(senderId, state, { ...quizState, marks, wordIndex: nextIndex }, lesson);
+    }
+    return finishOralQuiz(senderId, state, { ...quizState, marks }, score, total);
+  }
+
+  async function finishOralQuiz(senderId, state, quizState, score, total) {
+    const identity = await resolveShafawyIdentityMsgr(senderId);
+    await saveOralQuizResult(store, senderId, identity.name, quizState.lessonId, score, total, quizState.marks);
+    await commit(senderId, state, { oralQuiz: undefined });
+    const grade = buildShafawyGrade({ name: identity.name, code: identity.code, lessonTitle: quizState.lessonTitle, score, total, platform: "مسنجر" });
+    return {
+      texts: [{ text: quizFinalText(score, total, quizState.marks, quizState.words, quizState.lessonTitle) }],
+      voiceUrl: null,
+      task: { type: "oralquiz-grade", grade },
+    };
+  }
+
+  // Sheet identity (Telegram's resolveShafawyIdentity, Messenger
+  // record shape): the shared registry by phone first (service
+  // binding), else the record's get-code fields, else the stored
+  // name with a blank code.
+  async function resolveShafawyIdentityMsgr(senderId) {
+    let record = null;
+    if (getUserRecord) {
+      try {
+        const found = await safeCall(getUserRecord, String(senderId));
+        record = found?.record ?? null;
+      } catch { record = null; }
+    }
+    const parity = record?.parity ?? {};
+    const phone = String(parity.getcodePhone ?? record?.getcodePhone ?? "").trim();
+    if (phone) {
+      const entry = await getCodeRegistryLookup(resolveGetCodeRegistryKey(phone), registryOpts());
+      if (entry?.found) return { name: entry.name, code: entry.code, phone };
+    }
+    return {
+      name: String(parity.getcodeScreenshotName ?? record?.name ?? "").trim(),
+      code: String(parity.getcodeScreenshotCode ?? "").trim(),
+      phone,
+    };
+  }
+
+  // Download a quiz recording (webhook audio attachment or a bare
+  // audio URL). Null on any failure — the caller re-asks.
+  async function downloadQuizRecording(url) {
+    try {
+      const res = await (fetchImpl ?? globalThis.fetch)(url, { signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
+      if (!res?.ok) return null;
+      const buf = await res.arrayBuffer();
+      return new Uint8Array(buf);
+    } catch {
+      return null;
+    }
   }
 
   // -- certificates ----------------------------------------------------------
@@ -2011,6 +2238,7 @@ export function createMessengerParity(deps = {}) {
     if (list?.kind === "learn-home") return levelMenuPlan(senderId, state, item.levelId);
     if (list?.kind === "level") {
       if (item.type === "lesson") return sendLesson(senderId, state, item.lessonId);
+      if (item.type === "oralquiz") return startOralQuiz(senderId, state, item.lessonId);
       if (item.type === "getcode") return beginGetCodeFlow(senderId, state);
       if (item.type === "finalexam") return textPlan(finalExamText(item.level));
       if (item.type === "cert") return beginCertFlow(senderId, state, item.level);
@@ -3361,6 +3589,14 @@ export function createMessengerParity(deps = {}) {
     const isCommand = text.startsWith("/");
     const norm = folded;
 
+    // Stale oral-quiz wait (admin-only trial): a non-admin holding
+    // quiz state drops the wait silently — the state is cleared and
+    // this turn is handled normally (a search, a menu, a command).
+    if (state.oralQuiz && !isAdmin(senderId)) {
+      await commit(senderId, state, { oralQuiz: undefined });
+      state.oralQuiz = undefined;
+    }
+
     // Pending broadcast (admin only): "نعم" confirms, "إلغاء" cancels.
     // Checked before the learn flows, so a confirmation is never
     // swallowed as a cert / exam code.
@@ -3449,6 +3685,19 @@ export function createMessengerParity(deps = {}) {
     // code. Commands and nav words fall through (a nav tap or a command
     // leaves the flow, like a menu tap in Telegram).
     if (!isCommand && !NAV_WORDS.has(norm)) {
+      // Oral quiz (admin-only trial): a quiz wait owns the turn. The
+      // answer is a bare number (1/2/3) — checked here, before the
+      // bare-number menu branch below, so it never picks a menu item.
+      // A bare audio URL while a recording is awaited is the Botcake
+      // shape of a voice note (see isQuizAudioUrlText).
+      if (state.oralQuiz?.awaiting === "answer") {
+        return handleOralQuizAnswer(senderId, state, text);
+      }
+      if (state.oralQuiz?.awaiting === "record" && isQuizAudioUrlText(text)) {
+        const bytes = await downloadQuizRecording(text);
+        if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
+        return handleOralQuizRecordingBytes(senderId, state, bytes);
+      }
       // Choosing a word for /record_choose: the text is the word to
       // search for (checked first — a record session owns the turn).
       // A bare number is NOT a search: it picks from the shown list
@@ -3579,6 +3828,8 @@ export function createMessengerParity(deps = {}) {
           return textPlan(FINAL_EXAM_L1_TEXT);
         case "finalexam2":
           return textPlan(FINAL_EXAM_L2_TEXT);
+        case "oralquiz":
+          return startOralQuiz(senderId, state, ORAL_QUIZ_LESSON_ID);
         case "cert":
           if (arg === "1" || arg === "2") return beginCertFlow(senderId, state, arg);
           return certLevelPickerPlan(senderId, state);
@@ -3613,6 +3864,10 @@ export function createMessengerParity(deps = {}) {
           return { ...textPlan("تم مسح الرقم الكودي المسجّل — ابعت /getcode من الأول."), getCodeReply: true };
         }
         case "cancel": {
+          if (state.oralQuiz) {
+            await commit(senderId, state, { oralQuiz: undefined });
+            return textPlan(ORAL_QUIZ_CANCEL_TEXT);
+          }
           if (state.copticNameAwaiting) {
             await commit(senderId, state, { copticNameAwaiting: undefined });
             return textPlan("✅ تم إلغاء كتابة الاسم بالقبطية.");
@@ -3710,6 +3965,8 @@ export function createMessengerParity(deps = {}) {
     if (m) return levelMenuPlan(senderId, state, m[1]);
     m = raw.match(/^learn\|lesson:(m_learn_l[12]_\d{2})$/u);
     if (m) return sendLesson(senderId, state, m[1]);
+    m = raw.match(/^learn\|oralquiz:(m_learn_l[12]_\d{2})$/u);
+    if (m) return startOralQuiz(senderId, state, m[1]);
     m = raw.match(/^learn\|(next|prev):(m_learn_l[12]_\d{2})$/u);
     if (m) {
       const sibling = siblingLesson(m[2], m[1] === "next" ? +1 : -1, learnLevels);

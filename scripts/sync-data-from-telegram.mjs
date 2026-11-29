@@ -14,6 +14,11 @@
 //   data/audio-versions.json, data/recorded-voices.json,
 //   src/learn-manifest.js
 //
+// data/oral-quiz.json is deliberately NOT synced: quiz data comes from
+// the Telegram Worker's live /quiz-data endpoint (src/oral-quiz.js) —
+// the endpoint serves the bundled lesson AND every /addquiz builder
+// lesson, always current, with no re-deploy.
+//
 // Exit code: 0 when every file downloaded and at least the dictionary
 // parses as JSON; 1 otherwise (the CI sync job must not commit a
 // half-synced tree).

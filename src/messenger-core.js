@@ -18,7 +18,9 @@ import { parseCertCsv } from "./certificates.js";
 import { extractCodePattern } from "./exam-pattern.js";
 import { translateFieldValue } from "./field-translations.js";
 import { GET_CODE_SHEET_ID } from "./getcode.js";
-import { messengerTextMessage, messengerAttachmentMessage, sendMessengerMessage } from "./messenger.js";
+import { messengerTextMessage, messengerAttachmentMessage, sendMessengerMessage, sendMessengerAudioBytes } from "./messenger.js";
+import { postShafawyGrade } from "./shafawy-sheet.js";
+import { base64ToBytes } from "./oral-quiz.js";
 import { levenshtein } from "./new-features.js";
 
 // Usage-alert DMs go to the Telegram admin in the original bot;
@@ -803,6 +805,48 @@ export async function executeMessengerTask(env, task, from, fetchImpl = globalTh
       ? `📢 اكتمل البث المجدول: أُرسل إلى ${sent} من ${recipients.length}.`
       : `📢 تم إرسال البث إلى ${sent} من ${recipients.length}.`);
     return true;
+  }
+  // Oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29): one word
+  // turn — the 3 pronunciation voices, each followed by its slot-number
+  // caption, then the question — sent directly, in order. The Botcake
+  // envelope carries no voices and the webhook path sends plan texts
+  // before tasks, so the whole word turn rides this task on both paths
+  // (the plan's texts stay empty). The voices ride as base64 (the live
+  // /quiz-data endpoint inlines them; the quiz state never holds audio
+  // — one lesson is ~115 KB and the DO value limit is 128 KB), decoded
+  // here and uploaded as bytes, so nothing depends on Meta fetching a
+  // URL. A failed send never stops the rest of the sequence; the return
+  // says whether every message landed.
+  if (type === "oralquiz-word") {
+    const to = String(task.to ?? from ?? "");
+    if (!to || !Array.isArray(task.messages)) return false;
+    let allOk = true;
+    for (const item of task.messages) {
+      let result;
+      if (item?.kind === "audioBytes" && item.base64) {
+        let bytes = null;
+        try { bytes = base64ToBytes(item.base64); } catch { bytes = null; }
+        result = bytes?.length
+          ? await sendMessengerAudioBytes(env, to, { bytes, contentType: item.contentType || "audio/ogg", fileName: "voice.ogg" }, fetchImpl)
+          : { ok: false };
+      } else if (item?.kind === "text" && item.text) {
+        result = await sendText(to, item.text);
+      } else {
+        continue;
+      }
+      if (!result?.ok) allOk = false;
+    }
+    return allOk;
+  }
+  // Oral quiz grade → Shafawy sheet (fire-and-forget): the finish
+  // returns the final score on the envelope and the Sheet write runs
+  // here. A failure is logged, never surfaced to the student.
+  if (type === "oralquiz-grade") {
+    const grade = task?.grade;
+    if (!grade || typeof grade !== "object") return false;
+    const result = await postShafawyGrade(env.SHAFAWY_SHEET_URL, env.SHAFAWY_SHEET_SECRET, grade, fetchImpl);
+    if (!result.ok) console.error("Shafawy grade post failed", result.error, "lesson", grade.lesson ?? "");
+    return result.ok;
   }
   await sendText(from, `ℹ️ مهمة /${type} تُشغَّل من بوت تيليجرام (وتعمل تلقائيًا كل 30 دقيقة أيضًا).`);
   return false;

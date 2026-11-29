@@ -114,10 +114,10 @@ function makeParity(deps = {}) {
 // Audit
 // ---------------------------------------------------------------------------
 
-test("admin audit covers all 332 Telegram commands exactly once, plus 3 Messenger extras", () => {
+test("admin audit covers all 332 Telegram commands exactly once, plus 4 Messenger extras", () => {
   const counts = adminAuditCounts();
-  assert.equal(counts.total, 335);
-  assert.equal(counts.impl, 249);
+  assert.equal(counts.total, 336);
+  assert.equal(counts.impl, 250);
   assert.equal(counts.dispatch, 12);
   assert.equal(counts.na, 74);
   const seen = new Set();
