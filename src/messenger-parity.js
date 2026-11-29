@@ -1957,14 +1957,20 @@ export function createMessengerParity(deps = {}) {
   }
 
   // Download a quiz recording (webhook audio attachment or a bare
-  // audio URL). Null on any failure — the caller re-asks.
+  // audio URL). Null on any failure — the caller re-asks. The failure
+  // reason is logged (status / error name only, never the URL) so a
+  // live download failure can be diagnosed from the tail.
   async function downloadQuizRecording(url) {
     try {
       const res = await (fetchImpl ?? globalThis.fetch)(url, { signal: AbortSignal.timeout(RECORD_AUDIO_TIMEOUT_MS) });
-      if (!res?.ok) return null;
+      if (!res?.ok) {
+        console.error("Messenger quiz recording download failed", JSON.stringify({ status: res?.status ?? null }));
+        return null;
+      }
       const buf = await res.arrayBuffer();
       return new Uint8Array(buf);
-    } catch {
+    } catch (error) {
+      console.error("Messenger quiz recording download failed", JSON.stringify({ error: error instanceof Error ? error.name : "unknown" }));
       return null;
     }
   }

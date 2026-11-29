@@ -1609,7 +1609,20 @@ export default {
         const extractedAudioUrl = extractQuizAudioUrl(text);
         const rawBotcakeText = String(text ?? "");
         if (rawBotcakeText.length > 100 && !/^https?:\/\/\S+$/u.test(rawBotcakeText.trim())) {
-          console.log("botcake audio extract", JSON.stringify({ textLen: rawBotcakeText.length, embeddedAudioUrl: Boolean(extractedAudioUrl) }));
+          // Shape only (never the text or the URL): the extracted URL's
+          // host + extension + length show whether the extraction cut
+          // the URL short.
+          let audioHost = "";
+          let audioExt = "";
+          if (extractedAudioUrl) {
+            try {
+              const parsedUrl = new URL(extractedAudioUrl);
+              audioHost = parsedUrl.hostname;
+              const extMatch = /\.([A-Za-z0-9]+)(?:[?#]|$)/u.exec(parsedUrl.pathname);
+              audioExt = extMatch ? extMatch[1].toLowerCase() : "";
+            } catch { /* keep the shape fields empty */ }
+          }
+          console.log("botcake audio extract", JSON.stringify({ textLen: rawBotcakeText.length, embeddedAudioUrl: Boolean(extractedAudioUrl), audioHost, audioExt, audioUrlLen: extractedAudioUrl ? extractedAudioUrl.length : 0 }));
         }
         const audioText = extractedAudioUrl ?? text;
         const turnKind = input.payload ? "payload" : (extractedAudioUrl ? "audio" : botcakeTextTurnKind(text));
