@@ -642,6 +642,7 @@ test("shared progress resumes mid-quiz (cross-bot): start at word 2 with the sav
   await parity.handleText(ADMIN_PSID, "١");
   const finish = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
   assert.match(planTexts(finish), /جبت 4 من 4 درجة/);
+  assert.equal(finish.quizFinished, true, "the final score text rides the Botcake direct send (live 29 Nov 2026: the grade landed in the Sheet but the student saw nothing)");
 });
 
 test("shared completion does NOT block the admin (admin exempt from the shared gate only)", async () => {

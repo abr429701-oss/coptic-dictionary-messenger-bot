@@ -1736,8 +1736,12 @@ export default {
       // fifth face (29 Nov 2026): opening a lesson sends only the video
       // — the flow drops the choice text, so the student never sees the
       // items to pick; the lesson-open plan (lessonOpen) rides the
-      // direct send too. Sending the text directly too makes all five
-      // complete. On success the envelope text is cleared so the flow
+      // direct send too. Same bug, sixth face (29 Nov 2026): after the
+      // last word's recording the final score text rides the envelope,
+      // the flow drops it, and the student sees nothing even though the
+      // grade lands in the Sheet — so the quiz-finish plan
+      // (quizFinished) rides the direct send too. Sending the text
+      // directly too makes all six complete. On success the envelope text is cleared so the flow
       // sends nothing (no double); a chunk that fails to send stays in
       // the envelope so the flow tries it as a fallback. Skipped for
       // first-ever users (the direct send above already delivered their
@@ -1757,7 +1761,7 @@ export default {
       // (the flow sends the video ~17s later). Deliberately not fixed
       // with a long delay here — holding the Botcake API call open
       // risks its timeout.
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen) && envelope.text && !isFirstEver) {
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished) && envelope.text && !isFirstEver) {
         try {
           let quickReplies = [];
           try {

@@ -1935,6 +1935,12 @@ export function createMessengerParity(deps = {}) {
     await commit(senderId, state, { oralQuiz: undefined });
     const grade = buildShafawyGrade({ name: identity.name, code, lessonTitle: quizState.lessonTitle, score, total, platform: "مسنجر" });
     return {
+      // quizFinished: the final score text rides the Botcake direct
+      // send (sixth face of the dropped-reply bug, 29 Nov 2026) —
+      // without it the text sits in the envelope, the flow drops it,
+      // and the student sees nothing after the voice even though the
+      // grade lands in the Sheet.
+      quizFinished: true,
       texts: [{ text: quizFinalText(score, total, quizState.marks, quizState.words, quizState.lessonTitle) }],
       voiceUrl: null,
       task: { type: "oralquiz-grade", grade },
