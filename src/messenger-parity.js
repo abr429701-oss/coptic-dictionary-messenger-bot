@@ -221,7 +221,7 @@ export function isQuizAudioUrlText(text) {
 // isQuizAudioUrlText, no host restriction. Handles JSON-escaped slashes
 // (\/ → /); the match stops at whitespace, quotes, backslash, }, ]
 // or <. Returns the first audio URL found, or null.
-const QUIZ_AUDIO_URL_EMBEDDED_RE = /https?:\/\/[^\s"'\\}\]<]+?\.(?:mp4|m4a|aac|ogg|opus|webm|wav)(?:[?#][^\s"'\\}\]<]*)?(?=[\s"'\\}\]<]|$)/iu;
+const QUIZ_AUDIO_URL_EMBEDDED_RE = /https?:\/\/[^\s"'\\}\]<()]+?\.(?:mp4|m4a|aac|ogg|opus|webm|wav)(?:[?#][^\s"'\\}\]<()]*)?(?=[\s"'\\}\]<()]|$)/iu;
 export function extractQuizAudioUrl(text) {
   // The blob Botcake forwards can escape the URL's "&" separators:
   // "&amp;" (HTML) or "\u0026" (JSON unicode). Either one leaves the

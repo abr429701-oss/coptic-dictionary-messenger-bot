@@ -162,3 +162,19 @@ test("blob with escaped & separators decodes them before the download (Bad URL t
     assert.equal(storedQuiz(kv)?.wordIndex, 1, "the quiz advanced");
   }
 });
+
+test("blob with the audio URL wrapped in parens extracts the clean URL (live 29 Nov 2026: oe carried a trailing ')')", async () => {
+  // Live: the CDN answered 403 "Bad URL timestamp" because the
+  // extracted URL's oe param ended with ")" — the blob wraps the URL
+  // in parentheses and the regex swallowed the closing paren.
+  const kv = fakeKv();
+  seedRecordWait(kv);
+  const calls = [];
+  const blob = "(https://cdn.test/voice.aac?oh=abc&oe=6B126283)";
+  await postBotcake({ psid: PSID, text: blob }, kv, calls);
+  const cleanUrl = "https://cdn.test/voice.aac?oh=abc&oe=6B126283";
+  const downloads = calls.filter((c) => c.url === cleanUrl);
+  assert.equal(downloads.length, 1, "the recording download fetched the paren-free audio URL");
+  assert.ok(!calls.some((c) => c.url.includes(")")), "no closing paren reached the download");
+  assert.equal(storedQuiz(kv)?.wordIndex, 1, "the quiz advanced");
+});
