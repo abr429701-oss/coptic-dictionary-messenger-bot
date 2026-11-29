@@ -342,82 +342,92 @@ function quizListCalls(binding) {
   return binding.calls.filter((c) => c.url.includes("/quiz-data") && !c.url.includes("lesson="));
 }
 
-test("lesson open with a FRESH-but-EMPTY cache re-fetches inline and the quiz button shows", async () => {
-  // The reported bug: the word was recorded after the cache was
-  // written, so the fresh cache said "no quiz data" and the button
-  // was missing for the whole 5-min window.
+test("lesson open NEVER fetches the quiz list and never shows a quiz button (tap-time check only)", async () => {
+  // 29 Nov 2026: the separate quiz entry is gone — tapping الشفوي IS
+  // the entry, and the quiz-data check happens at tap time, not at
+  // lesson open. Opening a lesson must not touch /quiz-data at all.
   const binding = makeBindingFetch();
   const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now(), lessons: [] } });
   const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
   const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
-  assert.equal(quizListCalls(binding).length, 1, "fresh fetch inline on lesson open despite a fresh cache");
-  assert.ok(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON), "quiz button appears the moment data exists");
+  assert.equal(quizListCalls(binding).length, 0, "no list fetch on lesson open, even with a fresh-but-empty cache");
+  assert.equal(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON), false, "no quiz button in the lesson view");
+});
+
+test("oral tap with a FRESH-but-EMPTY cache re-fetches inline and the quiz starts", async () => {
+  // The tap-time check: a fresh cache that does not list THIS lesson
+  // is stale for this decision — the admin may have recorded the word
+  // after the cache was written.
+  const binding = makeBindingFetch();
+  const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now(), lessons: [] } });
+  const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
+  await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(quizListCalls(binding).length, 0, "lesson open still fetches nothing");
+  const oral = await parity.handlePick(ADMIN_PSID, `learn|item:oral:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(quizListCalls(binding).length, 1, "fresh fetch inline on the oral tap despite a fresh cache");
+  assert.equal(oral.task?.type, "oralquiz-word", "quiz starts the moment data exists");
   assert.deepEqual(store.map.get(QUIZ_CACHE_KEY).lessons, [QUIZ_LESSON_ENTRY], "cache rewritten with the fresh list");
 });
 
-test("lesson open with a STALE cache that misses this lesson re-fetches inline and the button shows", async () => {
-  const binding = makeBindingFetch();
-  const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now() - 10 * 60 * 1000, lessons: [{ lessonId: "m_learn_l1_04", lessonTitle: "الدرس الرابع", wordCount: 0 }] } });
-  const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
-  const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
-  assert.equal(quizListCalls(binding).length, 1, "stale cache triggers a fresh fetch");
-  assert.ok(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON));
-});
-
-test("lesson open with a cache that already lists the lesson does NOT re-fetch", async () => {
+test("oral tap with a cache that already lists the lesson does NOT re-fetch the list", async () => {
   const binding = makeBindingFetch();
   const store = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now(), lessons: [QUIZ_LESSON_ENTRY] } });
   const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
-  const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  const oral = await parity.handlePick(ADMIN_PSID, `learn|item:oral:${ORAL_QUIZ_LESSON_ID}`);
   assert.equal(quizListCalls(binding).length, 0, "no fetch when the cached list already has the lesson");
-  assert.ok(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON));
+  assert.equal(oral.task?.type, "oralquiz-word");
 });
 
-test("failed refresh falls back to the cached list and logs the actual error", async () => {
+test("oral tap: failed refresh falls back to the cached list and logs the actual error", async () => {
   const logged = [];
   const origError = console.error;
   console.error = (...args) => { logged.push(args.map((a) => String(a)).join(" ")); };
   try {
     // Stale cache WITHOUT the lesson + down endpoint: the refresh
-    // fails, the lesson falls back to the cached list (no button —
-    // the cache genuinely has no data for it), the failure is logged
-    // instead of silent, and the failed refresh does NOT clobber the
-    // cache with null.
+    // fails, the tap falls back to the cached list (photo + the
+    // no-data text — the cache genuinely has no data for it), the
+    // failure is logged instead of silent, and the failed refresh
+    // does NOT clobber the cache with null.
     const stale = { at: Date.now() - 10 * 60 * 1000, lessons: [{ lessonId: "m_learn_l1_04", lessonTitle: "الدرس الرابع", wordCount: 0 }] };
     const binding = makeBindingFetch({ quizDown: true });
     const store = makeAdminStore({ [QUIZ_CACHE_KEY]: stale });
     const parity = makeParity({ bindingFetch: binding, overrides: { adminStore: store } });
-    const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
-    assert.equal(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON), false, "no data, no button");
+    await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    const oral = await parity.handlePick(ADMIN_PSID, `learn|item:oral:${ORAL_QUIZ_LESSON_ID}`);
+    assert.equal(oral.attachments.length, 1, "the photo still goes out");
+    assert.equal(oral.task, undefined, "no quiz start");
+    assert.match(planTexts(oral), /الاختبار الشفوي غير متاح حاليًا/);
     assert.ok(logged.some((line) => line.includes("quiz list refresh failed") && line.includes("HTTP 500")), `error logged, got: ${JSON.stringify(logged)}`);
     assert.deepEqual(store.map.get(QUIZ_CACHE_KEY), stale, "failed refresh leaves the cache untouched");
-    // Empty cache + down endpoint: no button, but the failure is
-    // still logged (not a silent miss).
+    // Empty cache + down endpoint: photo + no-data text, but the
+    // failure is still logged (not a silent miss).
     logged.length = 0;
     const binding2 = makeBindingFetch({ quizDown: true });
     const parity2 = makeParity({ bindingFetch: binding2 });
-    const noData = await parity2.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
-    assert.equal(lastQuickReplies(noData).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
+    await parity2.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    const noData = await parity2.handlePick(ADMIN_PSID, `learn|item:oral:${ORAL_QUIZ_LESSON_ID}`);
+    assert.equal(noData.task, undefined);
+    assert.match(planTexts(noData), /الاختبار الشفوي غير متاح حاليًا/);
     assert.ok(logged.some((line) => line.includes("quiz list refresh failed") && line.includes("HTTP 500")));
-    // Stale cache WITH the lesson + down endpoint: the decision is
-    // already answerable from the cache, so no fetch is attempted and
-    // the button shows with zero refresh.
+    // Stale cache WITH the lesson + down endpoint: the list decision
+    // is already answerable from the cache, so no refresh is
+    // attempted — but the lesson fetch itself fails, so the tap still
+    // answers photo + the no-data text.
     logged.length = 0;
     const binding3 = makeBindingFetch({ quizDown: true });
     const store3 = makeAdminStore({ [QUIZ_CACHE_KEY]: { at: Date.now() - 10 * 60 * 1000, lessons: [QUIZ_LESSON_ENTRY] } });
     const parity3 = makeParity({ bindingFetch: binding3, overrides: { adminStore: store3 } });
-    const cached = await parity3.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    await parity3.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+    const cached = await parity3.handlePick(ADMIN_PSID, `learn|item:oral:${ORAL_QUIZ_LESSON_ID}`);
     assert.equal(quizListCalls(binding3).length, 0, "no refresh when the cache already answers the question");
-    assert.ok(lastQuickReplies(cached).some((r) => r.title === ORAL_QUIZ_BUTTON));
-    assert.equal(logged.length, 0, "nothing failed, nothing logged");
+    assert.equal(cached.task, undefined);
+    assert.match(planTexts(cached), /الاختبار الشفوي غير متاح حاليًا/);
+    assert.equal(logged.length, 0, "nothing failed at the list step, nothing logged");
   } finally {
     console.error = origError;
   }
 });
-
-// ---------------------------------------------------------------------------
-// Shared cross-bot state client (/quiz-progress + /quiz-done)
-// ---------------------------------------------------------------------------
 
 test("endpoint client returns null on no-lesson, on a down endpoint, on no secret, on a throw", async () => {
   const down = makeBindingFetch({ quizDown: true });
@@ -481,7 +491,7 @@ test("shared state client: read, save progress, save done — Bearer, no signal,
 // Placement: quiz button ONLY inside the lesson view
 // ---------------------------------------------------------------------------
 
-test("level menu never shows the quiz button (admin or not); the lesson view does (admin only, with data)", async () => {
+test("level menu and lesson view never show a separate quiz button (admin or not)", async () => {
   const parity = makeParity();
   // Level menu: no oralquiz item, no "اختبار شفوي" text — even for the
   // admin, even when the lesson has quiz data (user order 29 Nov).
@@ -492,23 +502,16 @@ test("level menu never shows the quiz button (admin or not); the lesson view doe
   assert.ok(menu, "level picker");
   const level1 = await parity.handleText(ADMIN_PSID, "1");
   assert.doesNotMatch(planTexts(level1), /اختبار شفوي/);
-  // Lesson view: the admin sees the quiz quick reply on the lesson
-  // that has quiz data; a student never does.
+  // Lesson view: no quiz quick reply for anyone now — tapping
+  // "🗣 الشفوي" IS the quiz entry (see the oral-tap tests in
+  // test/messenger-parity.test.js).
   const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
-  const replies = lastQuickReplies(lesson);
-  const quizReply = replies.find((r) => r.title === ORAL_QUIZ_BUTTON);
-  assert.ok(quizReply, "quiz quick reply in the lesson view");
-  assert.equal(quizReply.payload, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(lastQuickReplies(lesson).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
   const userLesson = await parity.handlePick(USER_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
   assert.equal(lastQuickReplies(userLesson).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
-  // A lesson with no quiz data gets no quiz button, even for the admin.
   const noData = await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_04");
   assert.equal(lastQuickReplies(noData).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
 });
-
-// ---------------------------------------------------------------------------
-// E2E through createMessengerParity
-// ---------------------------------------------------------------------------
 
 test("full quiz flow: start → correct answer → record → next word (per-word grade + shared progress) → finish + done", async () => {
   const binding = makeBindingFetch({ registryEntry: { found: true, name: "لمياء", code: "5307205" } });
@@ -675,10 +678,11 @@ test("/oralquiz says the quiz is unavailable when the endpoint is down", async (
   assert.equal(plan.task, undefined);
 });
 
-test("lesson-view quiz tap (learn|oralquiz) starts the quiz", async () => {
+test("stale lesson-view quiz tap (learn|oralquiz) points at الشفوي, never starts the quiz", async () => {
   const parity = makeParity();
   const plan = await parity.handlePick(ADMIN_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
-  assert.equal(plan.task?.type, "oralquiz-word");
+  assert.equal(plan.task, undefined, "no quiz starts from the stale route");
+  assert.match(planTexts(plan), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./);
   const silent = await parity.handlePick(USER_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
   assert.ok(!silent || (silent.texts ?? []).length === 0);
 });
@@ -773,3 +777,4 @@ test("executeMessengerTask oralquiz-grade POSTs the grade to the Shafawy Sheet (
   const throwing = async () => { throw new Error("network down"); };
   assert.equal(await executeMessengerTask(FAKE_ENV, { type: "oralquiz-grade", grade }, ADMIN_PSID, throwing), false);
 });
+

@@ -96,6 +96,10 @@ export const ORAL_QUIZ_RESULT_PREFIX = "oral:quiz:";
 export const ORAL_QUIZ_CANCEL_TEXT = "✅ تم إلغاء اختبار الشفوي.";
 export const ORAL_QUIZ_NO_LESSON_TEXT = "افتح درس فيه اختبار شفوي الأول، وبعدين اضغط «🎙 اختبار الشفوي».";
 export const ORAL_QUIZ_UNAVAILABLE_TEXT = "⚠️ الاختبار الشفوي غير متاح حاليًا — جرّب لاحقًا.";
+// No quiz words recorded for this lesson yet (a FRESH list says so —
+// never use this text when the list fetch itself failed; that case is
+// ORAL_QUIZ_UNAVAILABLE_TEXT above). Same pinned text as WhatsApp.
+export const ORAL_QUIZ_NO_WORDS_TEXT = "🎙 اختبار الشفوي لسه مفيهوش كلمات في الدرس ده.";
 
 // Live quiz endpoints on the Telegram Worker (see the header).
 // The binding fetch rewrites the public host to the internal one;

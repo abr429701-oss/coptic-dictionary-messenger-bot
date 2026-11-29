@@ -88,10 +88,10 @@ import { parseScheduleTime, formatCairoDateTime } from "./schedule-time.js";
 import { PARKED_DISPATCH_MESSAGES } from "./dispatch-commands.js";
 import { listRecordedVoiceIds, recordedManifestFilename } from "./neural-voice.js";
 import {
-  ORAL_QUIZ_BUTTON,
   ORAL_QUIZ_LESSON_ID,
   ORAL_QUIZ_CANCEL_TEXT,
   ORAL_QUIZ_UNAVAILABLE_TEXT,
+  ORAL_QUIZ_NO_WORDS_TEXT,
   listQuizLessonsDetailed,
   fetchQuizLesson,
   quizTotalMarks,
@@ -114,19 +114,6 @@ import {
   saveSharedQuizDone,
 } from "./oral-quiz.js";
 import { buildShafawyGrade } from "./shafawy-sheet.js";
-import {
-  ORAL_RECORD_BUTTON,
-  findOralLesson,
-  lessonHasOral,
-  oralRecordChoiceText,
-  oralPromptText,
-  oralAcceptedText,
-  oralRejectedText,
-  ORAL_ALREADY_TEXT,
-  ORAL_CANCEL_TEXT,
-  ORAL_NO_LESSON_TEXT,
-  ORAL_LESSON_HAS_NO_ORAL_TEXT,
-} from "./oral-attendance.js";
 import {
   RECORDED_OVERLAY_KEY,
   RECORDED_R2_PREFIX,
@@ -419,6 +406,16 @@ export function lessonPlan(lessonId, { levels = LEARN_LEVELS, mediaUrlFor = defa
 export const LESSON_ORAL_BUTTON = "🗣 الشفوي";
 export const LESSON_EXAM_BUTTON = "📝 الامتحان الإلكتروني";
 export const LESSON_EXERCISE_BUTTON = "📝 التدريب";
+
+// A lesson has a ورقة شفوي when its manifest items include the "oral"
+// photo. Relocated from the deleted src/oral-attendance.js (29 Nov
+// 2026): the oral tap still needs this check, and the quiz still needs
+// the no-oral text below.
+export function lessonHasOral(lesson) {
+  return Array.isArray(lesson?.items) && lesson.items.some((item) => item?.key === "oral");
+}
+
+export const ORAL_LESSON_HAS_NO_ORAL_TEXT = "الدرس ده مفيهوش ورقة شفوي.";
 export function lessonChoiceItems(lessonId, levels = LEARN_LEVELS) {
   const { lesson } = findLesson(lessonId, levels);
   if (!lesson) return [];
@@ -1313,7 +1310,7 @@ export function createMessengerParity(deps = {}) {
     examAwaiting: undefined, copticNameAwaiting: undefined,
     pendingBroadcast: undefined, pendingConfirm: undefined, menuList: undefined,
     recordState: undefined, recordPick: undefined, scheduleFlow: undefined,
-    oralQuiz: undefined, oralAwaiting: undefined,
+    oralQuiz: undefined,
   };
 
   // Shared get-code registry call options (28 Nov 2026): the Telegram
@@ -1436,25 +1433,6 @@ export function createMessengerParity(deps = {}) {
   // a recording turn.
   async function handleAudio(senderId, attachment) {
     const state = await load(senderId);
-    // Oral attendance (إثبات حضور الشفوي, 2026-11-29) — admin-only trial:
-    // a voice while the admin waits to record the شفوي IS the attendance
-    // recording — download it and validate it by bytes (the shared
-    // handleOralAttendanceBytes). The recording is never kept. A
-    // non-admin's stale wait is dropped silently (state cleared, then
-    // the usual non-admin silence).
-    if (state.oralAwaiting) {
-      if (!isAdmin(senderId)) {
-        await commit(senderId, state, { oralAwaiting: undefined });
-        return emptyPlan();
-      }
-      const audioUrl = attachment?.type === "audio" ? attachment?.payload?.url : null;
-      if (!audioUrl || typeof audioUrl !== "string") {
-        return textPlan("⚠️ لم يصل أي ملف صوتي. أرسل التسجيل كرسالة صوتية.");
-      }
-      const bytes = await downloadQuizRecording(audioUrl);
-      if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
-      return handleOralAttendanceBytes(senderId, state, bytes);
-    }
     // Oral quiz recording (admin-only trial): a voice while the quiz
     // awaits a recording — checked before the /record flow, which owns
     // every other voice. A non-admin's stale quiz wait is dropped
@@ -1550,10 +1528,7 @@ export function createMessengerParity(deps = {}) {
   }
 
   async function levelMenuPlan(senderId, state, levelId) {
-    // Quiz-button visibility comes from the live /quiz-data list
-    // (cached 5 min in the DO); non-admins never see the button.
-    const quizLessonIds = isAdmin(senderId) ? new Set((await listQuizLessonsCached())?.map((l) => l.lessonId) ?? []) : null;
-    const menuOpts = { admin: isAdmin(senderId), quizLessonIds };
+    const menuOpts = { admin: isAdmin(senderId) };
     const items = levelMenuItems(levelId, learnLevels, menuOpts);
     if (!items) return textPlan("⚠️ المستوى غير موجود. أرسل /learn لعرض المستويات.");
     const plan = textPlan(levelMenuText(levelId, learnLevels, menuOpts));
@@ -1570,13 +1545,16 @@ export function createMessengerParity(deps = {}) {
   }
 
   // Quick replies for one lesson-view turn: the on-demand item choices
-  // first, then the lesson nav, then (admin-only) the quiz entry. The
-  // Botcake envelope carries only ONE quick-reply set per turn (the last
-  // text's), so every lesson-view turn — lesson open and every item tap
-  // — carries this full set, like Telegram re-attaching the whole
-  // keyboard. The exam title drops its emoji (Meta's 20-char quick
-  // reply cap truncates it); the payload still carries the full item.
-  async function lessonViewQuickReplies(senderId, lesson, { items = [], record = false } = {}) {
+  // first, then the lesson nav. The Botcake envelope carries only ONE
+  // quick-reply set per turn (the last text's), so every lesson-view
+  // turn — lesson open and every item tap — carries this full set, like
+  // Telegram re-attaching the whole keyboard. The exam title drops its
+  // emoji (Meta's 20-char quick reply cap truncates it); the payload
+  // still carries the full item. There is NO separate quiz entry here
+  // (29 Nov 2026): tapping "🗣 الشفوي" IS the quiz entry — the tap
+  // sends the oral paper and starts the quiz (sendLessonItem), so the
+  // quiz-data check happens at tap time, not at lesson open.
+  async function lessonViewQuickReplies(senderId, lesson, { items = [] } = {}) {
     const lessonId = lesson?.id;
     const replies = [];
     for (const item of items ?? []) {
@@ -1584,26 +1562,9 @@ export function createMessengerParity(deps = {}) {
       else if (item.key === "exam") replies.push({ title: "الامتحان الإلكتروني", payload: `learn|item:exam:${lessonId}` });
       else if (item.key === "exercise") replies.push({ title: "📝 التدريب", payload: `learn|item:exercise:${lessonId}` });
     }
-    if (record) replies.push({ title: ORAL_RECORD_BUTTON, payload: `learn|item:record:${lessonId}` });
     const { index, total } = lessonIndex(lessonId, learnLevels);
     if (index > 0) replies.push({ title: "⏮ السابق", payload: `learn|prev:${lessonId}` });
     if (index >= 0 && index < total - 1) replies.push({ title: "التالي ⏭", payload: `learn|next:${lessonId}` });
-    // Oral quiz entry (admin-only trial, 2026-11-29; user order 29 Nov):
-    // ONLY here, inside the lesson view — never in the level menu.
-    // A quick reply alongside the lesson's nav, only when the live
-    // /quiz-data list says this lesson has quiz data. The check is
-    // FRESH, not the 5-min cache: if the cached list is stale, empty,
-    // or simply does not list this lesson, the list is re-fetched
-    // inline (binding, ~5 s timeout) before deciding, so the button
-    // appears the moment quiz data exists — no waiting window, ever.
-    // A failed refresh logs the actual error and falls back to the
-    // cached value (see listQuizLessonsForLesson).
-    if (isAdmin(senderId)) {
-      const quizLessons = await listQuizLessonsForLesson(lessonId);
-      if (Array.isArray(quizLessons) && quizLessons.some((l) => l.lessonId === lessonId)) {
-        replies.push({ title: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lessonId}` });
-      }
-    }
     const level = lessonId ? findLesson(lessonId, learnLevels).level : null;
     replies.push({ title: "🔙 رجوع", payload: `learn|back:${level?.id ?? "m_learn_l1"}` });
     replies.push({ title: "🏠 الرئيسية", payload: "learn|home" });
@@ -1659,11 +1620,11 @@ export function createMessengerParity(deps = {}) {
   // picked it from the lesson's choice message (quick reply) or typed
   // its exact label. Resolves the lesson from the open lesson view
   // (lastLessonId), exactly like Telegram. Item taps leave the
-  // cert/get-code/name waits — but NOT the oral-attendance wait or the
-  // quiz, so the admin can view the paper while a recording wait is
-  // open. The exam link goes out directly (no code prompt — the Form
-  // itself asks for the code). The oral photo carries a "🎙 سجّل الشفوي"
-  // quick reply under it.
+  // cert/get-code/name waits — but NOT the quiz, so the admin can view
+  // the paper while a quiz wait is open. The exam link goes out
+  // directly (no code prompt — the Form itself asks for the code).
+  // The oral tap sends the paper photo AND starts the oral quiz in one
+  // turn (29 Nov 2026 — attendance is gone): see the "oral" branch.
   async function sendLessonItem(senderId, state, itemKey, lessonId = null) {
     const openId = state.lastLessonId ?? lessonId;
     const { lesson } = openId ? findLesson(openId, learnLevels) : { lesson: null };
@@ -1677,17 +1638,49 @@ export function createMessengerParity(deps = {}) {
     if (!plan) return textPlan("⚠️ هذا الدرس ليس جاهزًا بعد — جرّب لاحقًا أو أبلغ الإدارة.");
     const hint = lessonNavHint(openId, learnLevels);
     const choice = lessonChoiceItems(openId, learnLevels);
-    const replies = await lessonViewQuickReplies(senderId, lesson, { items: choice, record: itemKey === "oral" && lessonHasOral(lesson) });
+    const replies = await lessonViewQuickReplies(senderId, lesson, { items: choice });
     const withReplies = (out) => withQuickRepliesOnLast(out, replies);
     if (itemKey === "oral") {
       if (!lessonHasOral(lesson)) return withReplies(textPlan(ORAL_LESSON_HAS_NO_ORAL_TEXT));
       const step = plan.steps.find((s) => s.key === "oral");
       if (!step) return withReplies(textPlan("⚠️ ورقة الشفوي لسه مش جاهزة — جرّب لاحقًا."));
-      return withReplies({
-        texts: [{ text: `${oralRecordChoiceText(lesson.title)}\n\n${hint}` }],
+      // Oral tap (29 Nov 2026 — the attendance flow is gone, the quiz
+      // entry IS the الشفوي tap): the paper photo goes out, then the
+      // EXISTING oral quiz starts for this lesson — the first word's
+      // single voice rides the plan task, exactly as /oralquiz starts
+      // it. A non-admin gets the photo only: the quiz entry is
+      // admin-only, mirroring startOralQuiz's silence for non-admins.
+      const photo = {
+        texts: [{ text: `🗣 ورقة الشفوي — «${lesson.title}»\n\n${hint}` }],
         voiceUrl: null,
         attachments: [{ type: "image", url: step.url, caption: lesson.title }],
-      });
+      };
+      if (!isAdmin(senderId)) return withReplies(photo);
+      // Tap-time check, FRESH via listQuizLessonsForLesson (a cached
+      // list can prove presence, never absence): the lesson must be on
+      // the list before the quiz starts. A FRESH list without the
+      // lesson means genuinely no words yet; a FAILED refresh must
+      // never masquerade as "no words" — it answers unavailable.
+      const { lessons: quizLessons, fresh } = await listQuizLessonsForLesson(openId);
+      if (!Array.isArray(quizLessons) || !quizLessons.some((l) => l.lessonId === openId)) {
+        const noDataText = fresh ? ORAL_QUIZ_NO_WORDS_TEXT : ORAL_QUIZ_UNAVAILABLE_TEXT;
+        return withReplies({
+          ...photo,
+          texts: [{ text: `🗣 ورقة الشفوي — «${lesson.title}»\n\n${noDataText}\n\n${hint}` }],
+        });
+      }
+      const quizPlan = await startOralQuiz(senderId, state, openId);
+      if (!quizPlan?.task) {
+        // startOralQuiz answered in text (the lesson fetch failed after
+        // the list said data exists, or the lesson is already done):
+        // photo + that text, no quiz start.
+        const quizText = (quizPlan?.texts ?? []).map((t) => t.text).join("\n").trim();
+        return withReplies({
+          ...photo,
+          texts: [{ text: quizText ? `🗣 ورقة الشفوي — «${lesson.title}»\n\n${quizText}\n\n${hint}` : photo.texts[0].text }],
+        });
+      }
+      return withReplies({ ...photo, task: quizPlan.task });
     }
     if (itemKey === "exercise") {
       const step = plan.steps.find((s) => s.key === "exercise");
@@ -1702,54 +1695,6 @@ export function createMessengerParity(deps = {}) {
       voiceUrl: null,
       attachments: [],
     });
-  }
-
-  // Start the oral-attendance recording wait (Telegram's "🎙 سجّل الشفوي"
-  // tap, 2026-11-28): admin-only trial — a non-admin tap is ignored
-  // silently. An already-attended lesson answers with the already text
-  // and opens no wait. Starting the wait cancels any pending
-  // dictionary-word recording (/record state/pick): the two voice flows
-  // must never share one incoming voice message. Other waits are left
-  // alone — Telegram parity (the voice intercept checks the oral wait
-  // first, so a voice still belongs to the attendance).
-  async function startOralAttendance(senderId, state) {
-    if (!isAdmin(senderId)) return emptyPlan();
-    const lessonId = state.lastLessonId;
-    const lesson = lessonId ? findOralLesson(lessonId, learnLevels) : null;
-    if (!lesson) return textPlan(ORAL_NO_LESSON_TEXT);
-    if (!lessonHasOral(lesson)) return textPlan(ORAL_LESSON_HAS_NO_ORAL_TEXT);
-    const attended = state.oralAttendance?.lessons ?? {};
-    if (attended[lesson.id]) return textPlan(ORAL_ALREADY_TEXT);
-    await commit(senderId, state, { recordState: undefined, recordPick: undefined, oralAwaiting: lesson.id });
-    return textPlan(oralPromptText(lesson.title));
-  }
-
-  // One downloaded attendance recording: validate it by bytes and mark
-  // the lesson once. Shared by the webhook audio path (handleAudio) and
-  // the Botcake audio-URL hedge (handleText). A rejected recording
-  // keeps the wait open so the admin can re-record; the recording is
-  // never kept.
-  async function handleOralAttendanceBytes(senderId, state, bytes) {
-    const lessonId = state.oralAwaiting;
-    const lesson = lessonId ? findOralLesson(lessonId, learnLevels) : null;
-    if (!lesson || !lessonHasOral(lesson)) {
-      await commit(senderId, state, { oralAwaiting: undefined });
-      return textPlan(ORAL_LESSON_HAS_NO_ORAL_TEXT);
-    }
-    const record = state.oralAttendance && typeof state.oralAttendance === "object"
-      ? { ...state.oralAttendance, lessons: { ...(state.oralAttendance.lessons ?? {}) } }
-      : { userId: String(senderId), name: "", lessons: {} };
-    if (record.lessons[lesson.id]) {
-      await commit(senderId, state, { oralAwaiting: undefined });
-      return textPlan(ORAL_ALREADY_TEXT);
-    }
-    const check = validateQuizRecording(bytes);
-    if (!check.ok) return textPlan(oralRejectedText(check.reason));
-    const identity = await resolveShafawyIdentityMsgr(senderId);
-    record.lessons[lesson.id] = new Date().toISOString();
-    if (identity?.name) record.name = String(identity.name);
-    await commit(senderId, state, { oralAwaiting: undefined, oralAttendance: record });
-    return textPlan(oralAcceptedText(lesson.title));
   }
 
   // -- oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29) --------
@@ -1768,17 +1713,15 @@ export function createMessengerParity(deps = {}) {
   // plan task ("oralquiz-grade") — see executeMessengerTask. Shared
   // progress/completion (by student code) are POSTed inline via the
   // binding (fast internal calls, fail open) — progress after each
-  // solved word, done at quiz end. Lesson-view visibility: the list
-  // is cached 5 min, but sendLesson re-fetches FRESH inline when the
-  // cached list does not include the lesson being opened, so the
-  // button appears the moment quiz data exists (see
-  // listQuizLessonsForLesson); a failed refresh logs the error and
-  // falls back to the cached value.
+  // solved word, done at quiz end. Entry point (29 Nov 2026): the
+  // "🗣 الشفوي" tap — sendLessonItem sends the oral paper, then checks
+  // the live list FRESH at tap time (listQuizLessonsForLesson) and
+  // starts the quiz here. A failed refresh logs the error and falls
+  // back to the cached value.
 
   const quizDataOpts = () => ({ baseUrl: getcodeRegistryBaseUrl, secret: getcodeRegistrySecret, fetchImpl: registryFetchImpl ?? fetchImpl });
 
   const QUIZ_LESSONS_CACHE_KEY = "oral:quiz-lessons-cache";
-  const QUIZ_LESSONS_CACHE_TTL_MS = 5 * 60 * 1000;
   // Fresh inline refresh, ~5 s timeout (no AbortSignal — the service
   // binding rejects it, so the timeout is a race, not a cancel).
   const QUIZ_LESSONS_REFRESH_TIMEOUT_MS = 5 * 1000;
@@ -1807,30 +1750,23 @@ export function createMessengerParity(deps = {}) {
     return null;
   }
 
-  async function listQuizLessonsCached() {
-    const cached = await readQuizLessonsCache();
-    if (cached && Date.now() - Number(cached.at ?? 0) < QUIZ_LESSONS_CACHE_TTL_MS) {
-      return cached.lessons;
-    }
-    return (await refreshQuizLessons()) ?? cached?.lessons ?? null;
-  }
-
-  // Lesson-open check (29 Nov 2026, radical fix for the missing quiz
-  // button): a fresh cache that does not list THIS lesson is stale
-  // for this decision — the admin may have recorded the word after
-  // the cache was written. So: cached list that includes the lesson
-  // → use it, no fetch; anything else (stale, empty, or missing this
-  // lesson) → fetch FRESH inline before deciding. On a failed
-  // refresh the cached value is the fallback (the button then stays
-  // hidden, but the failure is logged, not silent). The background
-  // 5-min cache refresh (listQuizLessonsCached, level menu) is
-  // unchanged.
+  // Tap-time check (29 Nov 2026): a fresh cache that does not list
+  // THIS lesson is stale for this decision — the admin may have
+  // recorded the word after the cache was written. So: cached list
+  // that includes the lesson → use it, no fetch; anything else (stale,
+  // empty, or missing this lesson) → fetch FRESH inline before
+  // deciding. Returns { lessons, fresh }: fresh is false when the
+  // refresh failed and the answer rests on a stale cache or nothing —
+  // the caller must not call that "no words". On a failed refresh the
+  // error is logged, not silent.
   async function listQuizLessonsForLesson(lessonId) {
     const cached = await readQuizLessonsCache();
     if (Array.isArray(cached?.lessons) && cached.lessons.some((l) => l.lessonId === lessonId)) {
-      return cached.lessons;
+      return { lessons: cached.lessons, fresh: true };
     }
-    return (await refreshQuizLessons()) ?? cached?.lessons ?? null;
+    const refreshed = await refreshQuizLessons();
+    if (refreshed) return { lessons: refreshed, fresh: true };
+    return { lessons: cached?.lessons ?? null, fresh: false };
   }
 
   // One word turn: the word (with its single voice + fixed correctSlot)
@@ -1847,7 +1783,7 @@ export function createMessengerParity(deps = {}) {
       return textPlan(ORAL_QUIZ_UNAVAILABLE_TEXT);
     }
     const next = { ...quizState, correctSlot: word.correctSlot, awaiting: "answer" };
-    await commit(senderId, state, { oralQuiz: next, oralAwaiting: undefined });
+    await commit(senderId, state, { oralQuiz: next });
     return { texts: [], voiceUrl: null, task: { type: "oralquiz-word", messages: quizWordMessages(word, leadingText) } };
   }
 
@@ -3991,14 +3927,13 @@ export function createMessengerParity(deps = {}) {
       // Lesson item taps (user order 2026-11-29): the on-demand item
       // labels, typed or tapped — an exact full-string match, like a
       // Telegram reply-keyboard tap. A tap never searches and never goes
-      // through the cert/get-code waits below. The record label is also
-      // accepted without its shadda ("سجل" for "سجّل").
+      // through the cert/get-code waits below. The old "🎙 سجّل الشفوي"
+      // record label is NOT matched anymore (attendance is gone, 29 Nov
+      // 2026): typing it falls through to dictionary search.
       const lessonItemKey = text === LESSON_ORAL_BUTTON ? "oral"
         : text === LESSON_EXAM_BUTTON ? "exam"
-        : text === LESSON_EXERCISE_BUTTON ? "exercise"
-        : text === ORAL_RECORD_BUTTON || text === "🎙 سجل الشفوي" ? "record" : null;
+        : text === LESSON_EXERCISE_BUTTON ? "exercise" : null;
       if (lessonItemKey) {
-        if (lessonItemKey === "record") return startOralAttendance(senderId, state);
         return sendLessonItem(senderId, state, lessonItemKey);
       }
       // Oral quiz (admin-only trial): a quiz wait owns the turn. The
@@ -4013,14 +3948,6 @@ export function createMessengerParity(deps = {}) {
         const bytes = await downloadQuizRecording(text);
         if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
         return handleOralQuizRecordingBytes(senderId, state, bytes);
-      }
-      // Oral attendance (admin-only trial): a bare audio URL while the
-      // attendance wait is open is the Botcake shape of the recording —
-      // same hedge as the quiz above.
-      if (state.oralAwaiting && isQuizAudioUrlText(text)) {
-        const bytes = await downloadQuizRecording(text);
-        if (!bytes) return textPlan("⚠️ تعذّر تنزيل الصوت من ماسنجر، حاول إرساله مرة أخرى.");
-        return handleOralAttendanceBytes(senderId, state, bytes);
       }
       // Choosing a word for /record_choose: the text is the word to
       // search for (checked first — a record session owns the turn).
@@ -4074,8 +4001,6 @@ export function createMessengerParity(deps = {}) {
       if (state.lastLessonId) {
         const next = siblingLesson(state.lastLessonId, +1, learnLevels);
         if (!next) return textPlan("⏭ ده آخر درس في المستوى.");
-        // A nav tap ends an open oral-attendance wait (Telegram parity).
-        await commit(senderId, state, { oralAwaiting: undefined });
         return sendLesson(senderId, state, next.id);
       }
       return textPlan("لا توجد قائمة نشطة. أرسل /menu لعرض القائمة.");
@@ -4084,8 +4009,6 @@ export function createMessengerParity(deps = {}) {
       if (state.lastLessonId) {
         const prev = siblingLesson(state.lastLessonId, -1, learnLevels);
         if (!prev) return textPlan("⏮ ده أول درس في المستوى.");
-        // A nav tap ends an open oral-attendance wait (Telegram parity).
-        await commit(senderId, state, { oralAwaiting: undefined });
         return sendLesson(senderId, state, prev.id);
       }
       return textPlan("لا توجد قائمة نشطة. أرسل /menu لعرض القائمة.");
@@ -4093,7 +4016,7 @@ export function createMessengerParity(deps = {}) {
     if (norm === "رجوع" || norm === "back") {
       if (state.lastLessonId) {
         const levelId = state.lastLevelId ?? findLesson(state.lastLessonId, learnLevels).level?.id;
-        await commit(senderId, state, { lastLessonId: undefined, examAwaiting: undefined, oralAwaiting: undefined });
+        await commit(senderId, state, { lastLessonId: undefined, examAwaiting: undefined });
         if (levelId) return levelMenuPlan(senderId, state, levelId);
       }
       if (state.menuList?.kind === "level") return levelsPlan(senderId, state);
@@ -4204,10 +4127,6 @@ export function createMessengerParity(deps = {}) {
             await commit(senderId, state, { oralQuiz: undefined });
             return textPlan(ORAL_QUIZ_CANCEL_TEXT);
           }
-          if (state.oralAwaiting) {
-            await commit(senderId, state, { oralAwaiting: undefined });
-            return textPlan(ORAL_CANCEL_TEXT);
-          }
           if (state.copticNameAwaiting) {
             await commit(senderId, state, { copticNameAwaiting: undefined });
             return textPlan("✅ تم إلغاء كتابة الاسم بالقبطية.");
@@ -4305,30 +4224,35 @@ export function createMessengerParity(deps = {}) {
     if (m) return levelMenuPlan(senderId, state, m[1]);
     m = raw.match(/^learn\|lesson:(m_learn_l[12]_\d{2})$/u);
     if (m) return sendLesson(senderId, state, m[1]);
+    // Stale quiz entry (29 Nov 2026): the separate "🎙 اختبار الشفوي"
+    // quick reply is gone — tapping الشفوي starts the quiz now. A
+    // payload sent before the swap still gets a short pointer, never a
+    // crash. Non-admins get the same silence the old route gave them
+    // (the quiz entry is admin-only).
     m = raw.match(/^learn\|oralquiz:(m_learn_l[12]_\d{2})$/u);
-    if (m) return startOralQuiz(senderId, state, m[1]);
-    // Lesson item taps (user order 2026-11-29): the on-demand items of
-    // the lesson view — oral paper / exam link / exercise text / the
-    // "🎙 سجّل الشفوي" record choice. The lesson resolves from the open
-    // lesson view (lastLessonId), exactly like Telegram.
-    m = raw.match(/^learn\|item:(oral|exam|exercise|record):(m_learn_l[12]_\d{2})$/u);
     if (m) {
-      if (m[1] === "record") return startOralAttendance(senderId, state);
+      if (!isAdmin(senderId)) return emptyPlan();
+      return textPlan("اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي.");
+    }
+    // Lesson item taps (user order 2026-11-29): the on-demand items of
+    // the lesson view — oral paper / exam link / exercise text. The
+    // lesson resolves from the open lesson view (lastLessonId), exactly
+    // like Telegram. (A stale learn|item:record:… payload no longer
+    // matches and falls through to null, like any unknown payload.)
+    m = raw.match(/^learn\|item:(oral|exam|exercise):(m_learn_l[12]_\d{2})$/u);
+    if (m) {
       return sendLessonItem(senderId, state, m[1], m[2]);
     }
     m = raw.match(/^learn\|(next|prev):(m_learn_l[12]_\d{2})$/u);
     if (m) {
       const sibling = siblingLesson(m[2], m[1] === "next" ? +1 : -1, learnLevels);
       if (!sibling) return textPlan(m[1] === "next" ? "⏭ ده آخر درس في المستوى." : "⏮ ده أول درس في المستوى.");
-      // A nav tap ends an open oral-attendance wait (Telegram parity).
-      await commit(senderId, state, { oralAwaiting: undefined });
       return sendLesson(senderId, state, sibling.id);
     }
     m = raw.match(/^learn\|back:(m_learn_l[12])$/u);
     if (m) {
-      // "🔙 رجوع" from a lesson ends an open oral-attendance wait and
-      // drops the lesson (Telegram parity).
-      await commit(senderId, state, { lastLessonId: undefined, oralAwaiting: undefined });
+      // "🔙 رجوع" from a lesson drops the lesson (Telegram parity).
+      await commit(senderId, state, { lastLessonId: undefined });
       return levelMenuPlan(senderId, state, m[1]);
     }
     if (raw === "learn|levels") return levelsPlan(senderId, state);

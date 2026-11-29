@@ -388,44 +388,66 @@ test("lesson send: video-only lesson gets no choice message; summary-only L2 les
   assert.ok(!summaryOnly.texts.some((t) => t.text.includes("اختر:")), "no choice message");
 });
 
-// Fake binding + recording download for the oral-attendance tests:
-// /quiz-data answers an empty list (no quiz data — the quiz button
-// stays out of the way), the registry answers "not found", and the
-// recording download returns opaque bytes (no mvhd, so validation
-// accepts on size alone).
-function makeAttendanceParity(recordingBytes = new Uint8Array(5000)) {
+// Fake binding for the oral-tap quiz tests: /quiz-data answers the
+// lesson list (with the lesson, or empty when withQuizData is false)
+// + the full two-word lesson, and the registry answers "not found"
+// (no code → no shared quiz state). Mirrors
+// test/oral-quiz.test.js's makeBindingFetch.
+const b64 = (s) => Buffer.from(s).toString("base64");
+const ORAL_TAP_QUIZ_LESSON = {
+  lessonId: "m_learn_l1_03",
+  lessonTitle: "الدرس الاول",
+  words: [
+    { word: "Ⲁⲧ", wordId: "w0", audio: b64("OggS-at-single"), correctSlot: 1 },
+    { word: "Ⲧⲁ", wordId: "w1", audio: b64("OggS-ta-single"), correctSlot: 0 },
+  ],
+};
+function makeOralQuizParity({ withQuizData = true, quizListFails = false } = {}) {
   const registryFetchImpl = async (url) => {
     const u = new URL(String(url));
     if (u.pathname === "/quiz-data") {
-      return { ok: true, json: async () => ({ ok: true, lessons: [] }) };
+      const lessonId = u.searchParams.get("lesson");
+      if (!lessonId) {
+        if (quizListFails) throw new Error("quiz-data list fetch failed");
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            lessons: withQuizData
+              ? [{ lessonId: ORAL_TAP_QUIZ_LESSON.lessonId, lessonTitle: ORAL_TAP_QUIZ_LESSON.lessonTitle, wordCount: 2 }]
+              : [],
+          }),
+        };
+      }
+      if (!withQuizData || lessonId !== ORAL_TAP_QUIZ_LESSON.lessonId) {
+        return { ok: true, json: async () => ({ ok: false, error: "no-lesson" }) };
+      }
+      return { ok: true, json: async () => ({ ok: true, lesson: ORAL_TAP_QUIZ_LESSON }) };
     }
     return { ok: true, json: async () => ({ found: false }) };
   };
-  const fetchImpl = async () => ({
-    ok: true,
-    headers: { get: () => "audio/mp4" },
-    arrayBuffer: async () => recordingBytes.buffer.slice(0),
-  });
   return makeParity({
     getcodeRegistryBaseUrl: "https://telegram.test",
     getcodeRegistrySecret: "test-registry-secret",
     registryFetchImpl,
-    fetchImpl,
   });
 }
 
-test("lesson item picks: oral → photo + record choice; exam → direct link; exercise → text", async () => {
-  const parity = makeAttendanceParity();
+test("lesson item picks: oral → photo + quiz start; exam → direct link; exercise → text", async () => {
+  const parity = makeOralQuizParity();
   await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
-  // Oral pick: the oral-paper photo + a "🎙 سجّل الشفوي" choice under it.
+  // Oral pick: the oral-paper photo AND the quiz start, in one turn.
   const oral = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
   assert.ok(oral);
   assert.equal(oral.attachments.length, 1, "the oral-paper photo");
   assert.equal(oral.attachments[0].type, "image");
   const oralJoined = oral.texts.map((t) => t.text).join("\n");
-  assert.match(oralJoined, /🎙 سجّل الشفوي؟/u);
+  assert.match(oralJoined, /🗣 ورقة الشفوي/u);
+  assert.doesNotMatch(oralJoined, /سجّل الشفوي/u, "no attendance prompt anymore");
+  assert.equal(oral.task?.type, "oralquiz-word", "the quiz starts in the same turn");
   const oralLast = lastTextWithReplies(oral);
-  assert.ok(oralLast.quickReplies.some((q) => q.payload === "learn|item:record:m_learn_l1_03"), "record choice under the photo");
+  assert.ok(!oralLast.quickReplies.some((q) => q.payload === "learn|item:record:m_learn_l1_03"), "no record choice under the photo");
+  assert.ok(!oralLast.quickReplies.some((q) => q.payload.startsWith("learn|oralquiz:")), "no separate quiz entry");
   // Exam pick: the link goes out directly, no code prompt.
   const exam = await parity.handlePick(ADMIN_PSID, "learn|item:exam:m_learn_l1_03");
   assert.match(exam.texts.map((t) => t.text).join("\n"), /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u);
@@ -437,75 +459,100 @@ test("lesson item picks: oral → photo + record choice; exam → direct link; e
 });
 
 test("lesson item labels: typed labels do the same as the quick replies; no lesson open → hint", async () => {
-  const parity = makeAttendanceParity();
+  const parity = makeOralQuizParity();
   await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
   const oral = await parity.handleText(USER_PSID, "🗣 الشفوي");
   assert.equal(oral.attachments.length, 1, "typed oral label sends the photo");
   assert.equal(oral.attachments[0].type, "image");
+  assert.equal(oral.task, undefined, "a student gets the photo only, no quiz");
   const exam = await parity.handleText(USER_PSID, "📝 الامتحان الإلكتروني");
   assert.match(exam.texts.map((t) => t.text).join("\n"), /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u);
-  const fresh = makeAttendanceParity();
+  const fresh = makeOralQuizParity();
   const hint = await fresh.handleText(USER_PSID, "🗣 الشفوي");
   assert.match(hint.texts.map((t) => t.text).join("\n"), /افتح درس الأول/u);
 });
 
-test("oral attendance: record tap (admin) prompts; a voice marks the lesson once; a second tap is already-attended", async () => {
-  const parity = makeAttendanceParity();
+test("oral tap (admin, quiz data): photo + quiz starts with the first word's voice", async () => {
+  const parity = makeOralQuizParity();
   await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
-  await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
-  const prompt = await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
-  assert.match(prompt.texts.map((t) => t.text).join("\n"), /3 كلمات/u);
-  // The voice is the attendance recording: validated by bytes, marked once.
-  const done = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
-  assert.match(done.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
-  // A second record tap on the same lesson answers "already", no wait opens.
-  const already = await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
-  assert.match(already.texts.map((t) => t.text).join("\n"), /سجلت الدرس ده خلاص/u);
-  // /cancel after the wait is gone answers the generic cancel (the wait
-  // is already closed — nothing to cancel).
-  const cancelled = await parity.handleText(ADMIN_PSID, "/cancel");
-  assert.match(cancelled.texts.map((t) => t.text).join("\n"), /تم الإلغاء/u);
+  const oral = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(oral.attachments.length, 1, "the oral-paper photo");
+  assert.equal(oral.attachments[0].type, "image");
+  assert.equal(oral.task?.type, "oralquiz-word");
+  assert.equal(oral.task.messages.length, 2, "one voice + the question, no captions");
+  assert.equal(oral.task.messages[0].kind, "audioBytes");
+  assert.equal(oral.task.messages[0].base64, ORAL_TAP_QUIZ_LESSON.words[0].audio, "the first word's voice");
+  assert.match(oral.task.messages[1].text, /Ⲁⲧ/);
+  assert.match(oral.task.messages[1].text, /اسمع الفويس/);
+  // The same turn by typing the label.
+  const typed = await parity.handleText(ADMIN_PSID, "🗣 الشفوي");
+  assert.equal(typed.task?.type, "oralquiz-word", "typed label starts the quiz too");
+  // And by bare number 1 (fresh lesson view — a quiz wait owns the
+  // turn once it has started, so the number must come first).
+  const numbered = makeOralQuizParity();
+  await numbered.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  const byNumber = await numbered.handleText(ADMIN_PSID, "1");
+  assert.equal(byNumber.task?.type, "oralquiz-word", "bare number 1 picks the oral item and starts the quiz");
+  assert.ok(byNumber.attachments?.some((a) => a.type === "image"), "bare number 1 sends the photo too");
 });
 
-test("oral attendance: /cancel ends the wait; a non-admin record tap is silent", async () => {
-  const parity = makeAttendanceParity();
+test("oral tap with no quiz data: photo + no-words text, no quiz start", async () => {
+  const parity = makeOralQuizParity({ withQuizData: false });
   await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
-  await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
-  await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
-  const cancelled = await parity.handleText(ADMIN_PSID, "/cancel");
-  assert.match(cancelled.texts.map((t) => t.text).join("\n"), /تم إلغاء تسجيل الشفوي/u);
-  // After the cancel the voice is no longer an attendance recording:
-  // it falls through to the /record flow (which tells the admin to
-  // send /record first).
-  const afterCancel = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
-  assert.doesNotMatch(afterCancel.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
-  // A non-admin tapping the record label gets silence.
-  const student = makeAttendanceParity();
-  await student.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
-  await student.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
-  assert.deepEqual(await student.handleText(USER_PSID, "🎙 سجّل الشفوي"), { texts: [], voiceUrl: null });
-  assert.deepEqual(await student.handlePick(USER_PSID, "learn|item:record:m_learn_l1_03"), { texts: [], voiceUrl: null });
+  const oral = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(oral.attachments.length, 1, "the photo still goes out");
+  assert.equal(oral.attachments[0].type, "image");
+  assert.equal(oral.task, undefined, "no quiz start without words");
+  assert.match(oral.texts.map((t) => t.text).join("\n"), /اختبار الشفوي لسه مفيهوش كلمات في الدرس ده/u, "the pinned no-words text (same as WhatsApp)");
+  assert.doesNotMatch(oral.texts.map((t) => t.text).join("\n"), /سجّل الشفوي/u);
 });
 
-test("oral attendance: a too-short recording is rejected and the wait stays open; the audio-URL hedge works", async () => {
-  const short = makeAttendanceParity(new Uint8Array(500));
-  await short.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
-  await short.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
-  await short.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
-  const rejected = await short.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
-  assert.match(rejected.texts.map((t) => t.text).join("\n"), /قصير جدًا/u);
-  // The wait stays open: a second short voice is rejected again rather
-  // than falling through to the /record flow.
-  const rejectedAgain = await short.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
-  assert.match(rejectedAgain.texts.map((t) => t.text).join("\n"), /قصير جدًا/u);
-  assert.ok(!rejectedAgain.texts.some((t) => t.text.includes("/record")), "still the attendance wait, not the record flow");
-  // The Botcake audio-URL hedge: the same URL as text is the recording.
-  const hedge = makeAttendanceParity();
-  await hedge.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
-  await hedge.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
-  await hedge.handleText(ADMIN_PSID, "🎙 سجّل الشفوي");
-  const hedged = await hedge.handleText(ADMIN_PSID, "https://cdn.test/voice.mp4");
-  assert.match(hedged.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
+test("oral tap when the quiz list fetch fails: photo + unavailable text, never 'no words'", async () => {
+  const parity = makeOralQuizParity({ quizListFails: true });
+  await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_03");
+  const oral = await parity.handlePick(ADMIN_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(oral.attachments.length, 1, "the photo still goes out");
+  assert.equal(oral.attachments[0].type, "image");
+  assert.equal(oral.task, undefined, "no quiz start when the list is unknown");
+  assert.match(oral.texts.map((t) => t.text).join("\n"), /الاختبار الشفوي غير متاح حاليًا/u, "a failed fetch says unavailable");
+  assert.doesNotMatch(oral.texts.map((t) => t.text).join("\n"), /لسه مفيهوش كلمات/u, "never claims 'no words' on a failed fetch");
+});
+
+test("oral tap (non-admin): photo only, no quiz", async () => {
+  const parity = makeOralQuizParity();
+  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
+  const oral = await parity.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(oral.attachments.length, 1, "the photo still goes out");
+  assert.equal(oral.attachments[0].type, "image");
+  assert.equal(oral.task, undefined, "no quiz for a student");
+  const joined = oral.texts.map((t) => t.text).join("\n");
+  assert.doesNotMatch(joined, /اختبار الشفوي/u, "no quiz text at all for a student");
+});
+
+test("typing the old record label does NOT start attendance", async () => {
+  const parity = makeOralQuizParity();
+  // With no lesson open: the label falls through to dictionary search.
+  assert.equal(await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي"), null);
+  assert.equal(await parity.handleText(ADMIN_PSID, "🎙 سجل الشفوي"), null, "shadda-less variant too");
+  // With a lesson open (student: photo only, no quiz wait): still
+  // falls through — and a voice afterwards is NOT an attendance
+  // recording (it reaches the /record flow instead).
+  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
+  await parity.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
+  assert.equal(await parity.handleText(USER_PSID, "🎙 سجّل الشفوي"), null);
+  const audio = await parity.handleAudio(USER_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
+  assert.doesNotMatch(audio.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
+});
+
+test("stale learn|oralquiz payload: pointer text for the admin, silence for a student", async () => {
+  const parity = makeOralQuizParity();
+  const admin = await parity.handlePick(ADMIN_PSID, "learn|oralquiz:m_learn_l1_03");
+  assert.ok(admin);
+  assert.equal(admin.task, undefined, "no quiz starts from the stale route");
+  assert.match(admin.texts.map((t) => t.text).join("\n"), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
+  assert.deepEqual(await parity.handlePick(USER_PSID, "learn|oralquiz:m_learn_l1_03"), { texts: [], voiceUrl: null });
+  // A stale record payload no longer matches any route.
+  assert.equal(await parity.handlePick(ADMIN_PSID, "learn|item:record:m_learn_l1_03"), null);
 });
 
 test("lesson nav: next/prev by pick and by word, back to the level, home", async () => {
@@ -1517,3 +1564,4 @@ test("voice_delete: an unwired R2 delete still clears the voice and says so", as
   assert.match(plan.texts[0].text, /حذف نسخة R2 غير موصّل/u);
   assert.deepEqual(overlayStore.get("recorded:overlay"), {});
 });
+
