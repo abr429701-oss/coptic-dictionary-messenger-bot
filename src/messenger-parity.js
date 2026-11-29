@@ -1857,10 +1857,15 @@ export function createMessengerParity(deps = {}) {
       }
     }
     // One-attempt gate (per-platform): a student who already finished
-    // a lesson's quiz cannot retake it — the saved grade stands. An
-    // abandoned attempt (no saved result) does not block re-entry.
+    // a lesson's quiz cannot retake it — the saved grade stands. The
+    // admin is exempt (testing) — Telegram/WhatsApp parity: their
+    // per-platform gates are wrapped in the same admin check, but
+    // Messenger's was not, so the admin was blocked after finishing
+    // L1_03 (live 30 Nov 2026: "انت خلصت اختبار الشفوي... قبل كده"
+    // on Messenger while the other bots let him retake). An abandoned
+    // attempt (no saved result) does not block re-entry.
     const done = await quizLessonCompleted(store, senderId, id);
-    if (done) return textPlan(quizAlreadyDoneText(lesson.lessonTitle, done.score, done.total));
+    if (done && !isAdmin(senderId)) return textPlan(quizAlreadyDoneText(lesson.lessonTitle, done.score, done.total));
     if (!resume && previous?.lessonId === id && (previous.wordIndex ?? 0) > 0 && previous.wordIndex < lesson.words.length) {
       resume = { wordIndex: previous.wordIndex, marks: previous.marks ?? [] };
     }

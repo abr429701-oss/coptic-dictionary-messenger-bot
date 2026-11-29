@@ -621,11 +621,14 @@ test("full quiz flow: start → correct answer → record → next word (per-wor
   const doneCall = binding.calls.find((c) => c.url.includes("/quiz-done"));
   assert.ok(doneCall, "shared done POSTed at quiz end");
   assert.deepEqual(JSON.parse(doneCall.options.body), { code: "5307205", lessonId: ORAL_QUIZ_LESSON_ID, score: 3, total: 4 });
-  // One-attempt gate: the finished lesson cannot be retaken.
+  // One-attempt gate (admin exempt — Telegram/WhatsApp parity): the
+  // admin restarts fresh after finishing, so he can re-test the full
+  // lesson; a non-admin would be blocked here instead (live 30 Nov
+  // 2026: Messenger blocked the admin after L1_03 while the other
+  // bots let him retake — the per-platform gate had no admin check).
   const again = await parity.handleText(ADMIN_PSID, "/oralquiz");
-  assert.match(planTexts(again), /خلصت اختبار الشفوي لدرس «الدرس الاول» قبل كده/);
-  assert.match(planTexts(again), /جبت 3 من 4 درجة/);
-  assert.equal(again.task, undefined);
+  assert.equal(again.task?.type, "oralquiz-word", "admin restarts fresh after finishing");
+  assert.equal(again.task.messages[0].base64, QUIZ_LESSON.words[0].audio, "restart at word 0");
 });
 
 test("shared progress resumes mid-quiz (cross-bot): start at word 2 with the saved marks", async () => {
