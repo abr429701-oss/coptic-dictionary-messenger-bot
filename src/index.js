@@ -40,6 +40,7 @@ import {
   MESSENGER_PARITY_PAYLOAD_PREFIXES,
   parityHelpText,
   MAIN_MENU_ITEMS,
+  isQuizAudioUrlText,
 } from "./messenger-parity.js";
 import { createDispatchCommands } from "./dispatch-commands.js";
 import { suggestSimilar, recordById, translationInLanguage } from "./new-features.js";
@@ -369,6 +370,21 @@ export function isBotcakeImageUrlText(text) {
   }
   if (/(^|\.)fbcdn\.net$/u.test(host) || /(^|\.)cdninstagram\.com$/u.test(host)) return true;
   return /\.(?:jpe?g|png|webp|gif)(?:[?#]|$)/iu.test(raw);
+}
+
+// Botcake text-turn routing (29 Nov 2026, recording-reception gap):
+// what a no-payload text turn IS, before any handler runs. "audio"
+// wins over "image": a voice note forwarded as its Facebook CDN URL
+// (e.g. an fbcdn .mp4 link) matches the image gate too, but it is a
+// recording, not a photo — it must reach planFor.text so the quiz's
+// audio-URL hedge can consume it. "empty" is a non-text message
+// (photo/sticker/like) with no text at all. Anything else is "text".
+export function botcakeTextTurnKind(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "empty";
+  if (isQuizAudioUrlText(raw)) return "audio";
+  if (isBotcakeImageUrlText(raw)) return "image";
+  return "text";
 }
 
 export function parseBotcakeInput(body, url) {
@@ -1557,14 +1573,41 @@ export default {
         // like the webhook path; a failed download fails open). An
         // image-like turn with no owner stays silent — an empty query
         // or a URL is never searched as a dictionary word.
-        const imageUrlTurn = Boolean(text) && !input.payload && isBotcakeImageUrlText(text);
-        if ((!text && !input.payload) || imageUrlTurn) {
+        // Recording-reception gap (29 Nov 2026, user report: a quiz
+        // recording went to dictionary search): the /botcake handler
+        // NEVER calls planFor.audio, so a voice note on the live
+        // Botcake path can only arrive as text. When Botcake forwards
+        // it as its Facebook CDN URL (the documented shape for photos
+        // — and the shape a voice note takes too), isBotcakeImageUrlText
+        // matches ANY fbcdn.net host, so the turn was swallowed by the
+        // image gate below and routed to planFor.image, which only
+        // serves the get-code screenshot wait — the quiz's audio-URL
+        // hedge inside handleText never saw it. So an audio-URL turn is
+        // routed to planFor.text FIRST, before the image gate: while a
+        // quiz recording is awaited the hedge downloads + validates it;
+        // with no wait open handleText returns null and the bare-URL
+        // rule in planFor.text keeps it silent, exactly as before.
+        // This is a Worker-only remedy (no Botcake-flow or webhook
+        // change). It covers ONLY the URL shape: a voice that Botcake
+        // forwards as empty text or as non-URL text carries no audio
+        // to download, and still needs a flow change (pass the
+        // attachment URL) or a re-enabled webhook — the user's call.
+        // The kind comes from botcakeTextTurnKind (pure, tested):
+        // "audio" wins over "image" because an fbcdn .mp4 URL matches
+        // both gates.
+        const turnKind = input.payload ? "payload" : botcakeTextTurnKind(text);
+        if (turnKind === "audio") {
+          plan = await planFor.text(text, input.psid, null);
+        }
+        // Guarded by !plan: an audio URL the quiz consumed above must
+        // not be overwritten by the image branch.
+        if (!plan && (turnKind === "empty" || turnKind === "image")) {
           if (typeof planFor.image === "function") {
-            plan = await planFor.image(imageUrlTurn ? { payload: { url: text } } : null, input.psid);
+            plan = await planFor.image(turnKind === "image" ? { payload: { url: text } } : null, input.psid);
           }
         }
         if (!plan) {
-          if ((!text && !input.payload) || imageUrlTurn) {
+          if (turnKind === "empty" || turnKind === "image") {
             // A photo/sticker/like (or its URL representation) with no
             // owner: silence — never search an empty query or a URL.
             plan = { texts: [], voiceUrl: null };

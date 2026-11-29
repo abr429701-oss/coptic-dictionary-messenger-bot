@@ -94,9 +94,8 @@ import {
   ORAL_QUIZ_UNAVAILABLE_TEXT,
   listQuizLessons,
   fetchQuizLesson,
-  quizLessonWord,
   quizTotalMarks,
-  shuffleQuizOrder,
+  quizScore,
   newQuizState,
   quizWordMessages,
   parseQuizAnswer,
@@ -105,9 +104,14 @@ import {
   quizRejectedText,
   quizFinalText,
   quizAlreadyDoneText,
+  quizResumeText,
   saveOralQuizResult,
   quizLessonCompleted,
   validateQuizRecording,
+  isValidQuizCode,
+  getSharedQuizState,
+  saveSharedQuizProgress,
+  saveSharedQuizDone,
 } from "./oral-quiz.js";
 import { buildShafawyGrade } from "./shafawy-sheet.js";
 import {
@@ -321,11 +325,12 @@ export function finalExamText(level) {
 
 // Level menu items in Telegram's order (buildLearnMenus): get-code (L1
 // only, at the very top), lessons in order, certificate ABOVE back/home,
-// search, then back + home last. The oral-quiz button (admin-only trial,
-// 2026-11-29) sits right after its lesson — only when the live
-// /quiz-data list says the lesson has quiz data (opts.quizLessonIds),
-// so /addquiz builder lessons show up with no re-deploy. Non-admins
-// never see it (opts.admin).
+// search, then back + home last. The oral-quiz button does NOT live here
+// (user order 29 Nov 2026): the words "اختبار شفوي" must not appear in
+// the lessons/level list at all — the quiz entry appears ONLY inside the
+// lesson view (sendLesson, as a quick reply), for lessons the live
+// /quiz-data list says have quiz data. opts.quizLessonIds is kept for
+// the callers' sake and ignored.
 export function levelMenuItems(levelId, levels = LEARN_LEVELS, { admin = false, quizLessonIds = null } = {}) {
   const level = findLevel(levelId, levels);
   if (!level) return null;
@@ -333,9 +338,6 @@ export function levelMenuItems(levelId, levels = LEARN_LEVELS, { admin = false, 
   if (levelId === "m_learn_l1") items.push({ type: "getcode", label: "الحصول على الرقم الكودي", payload: "learn|getcode" });
   for (const lesson of level.lessons) {
     items.push({ type: "lesson", lessonId: lesson.id, label: lesson.title, payload: `learn|lesson:${lesson.id}` });
-    if (admin && quizLessonIds?.has(lesson.id)) {
-      items.push({ type: "oralquiz", lessonId: lesson.id, label: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lesson.id}` });
-    }
   }
   items.push({
     type: "finalexam",
@@ -1538,6 +1540,16 @@ export function createMessengerParity(deps = {}) {
     const navItems = [];
     if (index > 0) navItems.push({ title: "⏮ السابق", payload: `learn|prev:${lessonId}` });
     if (index >= 0 && index < total - 1) navItems.push({ title: "التالي ⏭", payload: `learn|next:${lessonId}` });
+    // Oral quiz entry (admin-only trial, 2026-11-29; user order 29 Nov):
+    // ONLY here, inside the lesson view — never in the level menu.
+    // A quick reply alongside the lesson's nav, only when the live
+    // /quiz-data list says this lesson has quiz data.
+    if (isAdmin(senderId)) {
+      const quizLessons = await listQuizLessonsCached();
+      if (Array.isArray(quizLessons) && quizLessons.some((l) => l.lessonId === lessonId)) {
+        navItems.push({ title: ORAL_QUIZ_BUTTON, payload: `learn|oralquiz:${lessonId}` });
+      }
+    }
     navItems.push({ title: "🔙 رجوع", payload: `learn|back:${level.id}` });
     navItems.push({ title: "🏠 الرئيسية", payload: "learn|home" });
     await commit(senderId, state, {
@@ -1555,17 +1567,22 @@ export function createMessengerParity(deps = {}) {
   }
 
   // -- oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29) --------
-  // Telegram twin (src/oral-quiz.js + the Shafawy grade POST): the
-  // student hears 3 pronunciations per word (separate voices, shuffled
-  // slots), answers with a number, then records the word. 2 marks per
+  // Telegram twin (src/oral-quiz.js + the Shafawy grade POST), SINGLE-
+  // VOICE design (user order 2026-11-29): the student hears ONE voice
+  // per word (the admin speaking "واحد …، اتنين …، تلاتة …" in a single
+  // file), answers with a number, then records the word. 2 marks per
   // word. Data comes ONLY from the Telegram Worker's live /quiz-data
-  // endpoint — the bundled lesson AND every /addquiz builder lesson,
-  // always current. The lesson list is cached in the DO for 5 minutes
-  // so a menu open is not a fetch every time; the full lesson is
-  // fetched once per word turn (the audio is ~115 KB and never lives
-  // in the quiz state — the DO value limit is 128 KB). The word's
-  // voices ride a plan task ("oralquiz-word") and the grade rides a
-  // plan task ("oralquiz-grade") — see executeMessengerTask.
+  // endpoint — every /addquiz builder lesson, always current. The
+  // lesson list is cached in the DO for 5 minutes so a menu open is
+  // not a fetch every time; the FULL lesson (audio included) is fetched
+  // ONCE at quiz start and kept in the quiz state (~45 KB for 4 words,
+  // well under the 128 KB DO value limit) — no per-word re-fetch.
+  // The word's voice rides a plan task ("oralquiz-word"); the per-word
+  // grade rides the SAME task (task.grade) and the final grade rides a
+  // plan task ("oralquiz-grade") — see executeMessengerTask. Shared
+  // progress/completion (by student code) are POSTed inline via the
+  // binding (fast internal calls, fail open) — progress after each
+  // solved word, done at quiz end.
 
   const quizDataOpts = () => ({ baseUrl: getcodeRegistryBaseUrl, secret: getcodeRegistrySecret, fetchImpl: registryFetchImpl ?? fetchImpl });
 
@@ -1587,20 +1604,22 @@ export function createMessengerParity(deps = {}) {
     return null;
   }
 
-  // One word turn: shuffle the 3 variants fresh, store the new order
-  // in the state, and return the task plan (voices + captions +
-  // question, sent directly by the task executor). The plan's texts
-  // stay empty — the envelope carries no voices.
-  async function sendQuizWord(senderId, state, quizState, lesson) {
-    const word = quizLessonWord(lesson, quizState.words[quizState.wordIndex]?.wordId, quizState.wordIndex);
-    if (!word) {
+  // One word turn: the word (with its single voice + fixed correctSlot)
+  // comes from the quiz state — fetched once at quiz start, never
+  // re-fetched. Returns the task plan (the voice + the question, sent
+  // directly by the task executor); the plan's texts stay empty — the
+  // envelope carries no voices. leadingText (the resume notice) rides
+  // as the task's first text so it lands BEFORE the voice on both
+  // live paths.
+  async function sendQuizWord(senderId, state, quizState, leadingText = null) {
+    const word = quizState.words?.[quizState.wordIndex] ?? null;
+    if (!word || !word.audio || !Number.isInteger(word.correctSlot)) {
       await commit(senderId, state, { oralQuiz: undefined });
       return textPlan(ORAL_QUIZ_UNAVAILABLE_TEXT);
     }
-    const { order, correctPos } = shuffleQuizOrder();
-    const next = { ...quizState, order, correctPos, awaiting: "answer" };
+    const next = { ...quizState, correctSlot: word.correctSlot, awaiting: "answer" };
     await commit(senderId, state, { oralQuiz: next });
-    return { texts: [], voiceUrl: null, task: { type: "oralquiz-word", messages: quizWordMessages(word, order) } };
+    return { texts: [], voiceUrl: null, task: { type: "oralquiz-word", messages: quizWordMessages(word, leadingText) } };
   }
 
   async function startOralQuiz(senderId, state, lessonId) {
@@ -1611,19 +1630,48 @@ export function createMessengerParity(deps = {}) {
       await commit(senderId, state, { oralQuiz: undefined });
       return textPlan(ORAL_QUIZ_UNAVAILABLE_TEXT);
     }
-    // One-attempt gate (admin exempt — the trial is admin-only, so
-    // this is dormant until the quiz opens to students).
+    // Identity first: the code keys the shared cross-bot state.
+    const identity = await resolveShafawyIdentityMsgr(senderId);
+    const code = String(identity.code ?? "").trim();
+    const previous = state.oralQuiz;
+    let resume = null;
+    // Shared cross-bot state (2026-11-29, keyed by the student's
+    // CODE): gate order — (1) shared COMPLETED → block (admin exempt
+    // from this gate only); (2) shared IN-PROGRESS → resume after the
+    // last solved word; (3) local per-platform in-progress → resume;
+    // (4) fresh. A student with no code has no shared state — local
+    // only. In-progress resumes for everyone, admin included.
+    if (isValidQuizCode(code)) {
+      const shared = await getSharedQuizState(quizDataOpts(), code, id);
+      if (shared.done && !isAdmin(senderId)) {
+        return textPlan(quizAlreadyDoneText(lesson.lessonTitle, shared.done.score, shared.done.total));
+      }
+      if (shared.progress && shared.progress.wordIndex > 0 && shared.progress.wordIndex < lesson.words.length) {
+        resume = { wordIndex: shared.progress.wordIndex, marks: shared.progress.marks ?? [] };
+      }
+    }
+    // One-attempt gate (per-platform): a student who already finished
+    // a lesson's quiz cannot retake it — the saved grade stands. An
+    // abandoned attempt (no saved result) does not block re-entry.
     const done = await quizLessonCompleted(store, senderId, id);
     if (done) return textPlan(quizAlreadyDoneText(lesson.lessonTitle, done.score, done.total));
+    if (!resume && previous?.lessonId === id && (previous.wordIndex ?? 0) > 0 && previous.wordIndex < lesson.words.length) {
+      resume = { wordIndex: previous.wordIndex, marks: previous.marks ?? [] };
+    }
     const quizState = newQuizState({
       lessonId: id,
       lessonTitle: lesson.lessonTitle,
       words: lesson.words,
-      wordIndex: 0,
+      wordIndex: resume ? resume.wordIndex : 0,
       awaiting: "answer",
-      marks: [],
+      marks: resume ? resume.marks : [],
+      code,
+      studentName: identity.name ?? "",
     });
-    return sendQuizWord(senderId, state, quizState, lesson);
+    if (resume) {
+      return sendQuizWord(senderId, state, quizState, quizResumeText(lesson.lessonTitle, resume.wordIndex));
+    }
+    return sendQuizWord(senderId, state, quizState);
   }
 
   async function handleOralQuizAnswer(senderId, state, text) {
@@ -1631,14 +1679,16 @@ export function createMessengerParity(deps = {}) {
     const chosen = parseQuizAnswer(text);
     if (chosen == null) return textPlan(quizAnswerReaskText());
     const word = quizState.words[quizState.wordIndex]?.word ?? "";
+    const correctSlot = quizState.correctSlot ?? quizState.words[quizState.wordIndex]?.correctSlot ?? 0;
     const marks = [...(quizState.marks ?? [])];
-    marks[quizState.wordIndex] = { answer: chosen === quizState.correctPos ? 1 : 0, record: 0 };
+    marks[quizState.wordIndex] = { answer: chosen === correctSlot ? 1 : 0, record: 0 };
     await commit(senderId, state, { oralQuiz: { ...quizState, marks, awaiting: "record" } });
-    return textPlan(quizAnswerFeedbackText(word, chosen, quizState.correctPos));
+    return textPlan(quizAnswerFeedbackText(word, chosen, correctSlot));
   }
 
-  // One validated recording: mark it, then advance to the next word
-  // (re-fetching the lesson for the next word's audio) or finish.
+  // One validated recording: mark it, save the shared progress + post
+  // the running Shafawy score, then advance to the next word (from the
+  // state — no re-fetch) or finish.
   async function handleOralQuizRecordingBytes(senderId, state, bytes) {
     const quizState = state.oralQuiz;
     const word = quizState.words[quizState.wordIndex]?.word ?? "";
@@ -1647,25 +1697,50 @@ export function createMessengerParity(deps = {}) {
     const marks = [...(quizState.marks ?? [])];
     const current = marks[quizState.wordIndex] ?? { answer: 0, record: 0 };
     marks[quizState.wordIndex] = { ...current, record: 1 };
-    const score = marks.reduce((sum, m) => sum + (m?.answer ?? 0) + (m?.record ?? 0), 0);
+    const score = quizScore(marks);
     const total = quizTotalMarks(quizState.words);
     const nextIndex = quizState.wordIndex + 1;
-    if (nextIndex < quizState.words.length) {
-      const lesson = await fetchQuizLesson(quizState.lessonId, quizDataOpts());
-      if (!lesson) {
-        await commit(senderId, state, { oralQuiz: undefined });
-        return textPlan("⚠️ تعذّر تحميل نطق الكلمة التالية — أرسل /oralquiz من جديد.");
-      }
-      return sendQuizWord(senderId, state, { ...quizState, marks, wordIndex: nextIndex }, lesson);
+    // Identity for the shared + Sheet posts: the state captured it at
+    // quiz start; a stale (pre-redesign) state has none, so resolve it
+    // fresh then and keep it for the remaining words.
+    let code = String(quizState.code ?? "").trim();
+    let studentName = String(quizState.studentName ?? "").trim();
+    if (!code) {
+      const fresh = await resolveShafawyIdentityMsgr(senderId);
+      code = String(fresh.code ?? "").trim();
+      studentName = String(fresh.name ?? "").trim();
     }
-    return finishOralQuiz(senderId, state, { ...quizState, marks }, score, total);
+    if (nextIndex < quizState.words.length) {
+      // Shared cross-bot progress: the word is solved only now (answer
+      // + recording both done), so save progress pointing at the NEXT
+      // word — another bot resumes from there. Fail open: an
+      // unreachable endpoint never blocks the quiz.
+      if (isValidQuizCode(code)) {
+        await saveSharedQuizProgress(quizDataOpts(), code, quizState.lessonId, { wordIndex: nextIndex, marks, score, total });
+      }
+      // Per-word Shafawy posting: the RUNNING score goes to the Sheet
+      // immediately, riding the next word's task (fire-and-forget — a
+      // Sheet failure never changes the reply).
+      const grade = buildShafawyGrade({ name: studentName, code, lessonTitle: quizState.lessonTitle, score, total, platform: "مسنجر" });
+      const plan = await sendQuizWord(senderId, state, { ...quizState, marks, wordIndex: nextIndex, code, studentName });
+      if (plan?.task) plan.task.grade = grade;
+      return plan;
+    }
+    return finishOralQuiz(senderId, state, { ...quizState, marks, code, studentName }, score, total);
   }
 
   async function finishOralQuiz(senderId, state, quizState, score, total) {
     const identity = await resolveShafawyIdentityMsgr(senderId);
+    const code = String(identity.code ?? quizState.code ?? "").trim();
     await saveOralQuizResult(store, senderId, identity.name, quizState.lessonId, score, total, quizState.marks);
+    // Shared cross-bot completion: a later start blocks instead of
+    // resuming (fail open — an unreachable endpoint never blocks the
+    // final score text).
+    if (isValidQuizCode(code)) {
+      await saveSharedQuizDone(quizDataOpts(), code, quizState.lessonId, { score, total });
+    }
     await commit(senderId, state, { oralQuiz: undefined });
-    const grade = buildShafawyGrade({ name: identity.name, code: identity.code, lessonTitle: quizState.lessonTitle, score, total, platform: "مسنجر" });
+    const grade = buildShafawyGrade({ name: identity.name, code, lessonTitle: quizState.lessonTitle, score, total, platform: "مسنجر" });
     return {
       texts: [{ text: quizFinalText(score, total, quizState.marks, quizState.words, quizState.lessonTitle) }],
       voiceUrl: null,
@@ -2238,7 +2313,6 @@ export function createMessengerParity(deps = {}) {
     if (list?.kind === "learn-home") return levelMenuPlan(senderId, state, item.levelId);
     if (list?.kind === "level") {
       if (item.type === "lesson") return sendLesson(senderId, state, item.lessonId);
-      if (item.type === "oralquiz") return startOralQuiz(senderId, state, item.lessonId);
       if (item.type === "getcode") return beginGetCodeFlow(senderId, state);
       if (item.type === "finalexam") return textPlan(finalExamText(item.level));
       if (item.type === "cert") return beginCertFlow(senderId, state, item.level);

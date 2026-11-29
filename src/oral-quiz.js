@@ -1,56 +1,89 @@
 // Oral quiz (اختبار الشفوي) — Messenger twin of the Telegram flow
 // (~/workspace/final-code-fix/src/oral-quiz.js), admin-only trial.
 //
-// Same shape as Telegram: the admin's 3 pronunciations of each word
-// (1 correct + 2 wrong, files[0] is the correct one) are sent as THREE
-// separate voice messages, each followed by its slot number (١ / ٢ /
-// ٣, shuffled), then the student answers with a TEXT reply carrying
-// the number (Messenger has no poll mechanism — Telegram's quiz poll
-// is replaced by a number reply, evaluated here), then the student
-// records the word immediately. Each word is worth 2 marks: 1 for the
-// answer + 1 for the recording. The recording is validated by metadata
-// only (2–60 s, ≥ 1 KB) and is never kept.
+// SINGLE-VOICE design (user order 2026-11-29, replaces the 3-separate-
+// voices design everywhere): the admin records ONE voice per word,
+// speaking the numbers himself — "واحد [النطق الأول]، اتنين [النطق
+// التاني]، تلاتة [النطق التالت]" — in a single file. The student listens
+// to that one voice and answers with a TEXT reply carrying the number
+// (Messenger has no poll mechanism — Telegram's quiz poll is replaced
+// by a number reply, evaluated here), then records the word
+// immediately. Each word is worth 2 marks: 1 for the answer + 1 for the
+// recording. The recording is validated by metadata only (2–60 s,
+// ≥ 1 KB) and is never kept. correctSlot is the recording's fixed
+// correct number (0|1|2) — NO shuffling: the single voice fixes the
+// order.
 //
 // Data source (29 Nov 2026, user order — /addquiz additions MUST reach
 // Messenger): the Telegram Worker's LIVE /quiz-data endpoint, the ONLY
 // quiz-data source — no bundled JSON copy, no auto-sync of
-// data/oral-quiz.json. The endpoint serves the bundled trial lesson
-// AND every /addquiz builder lesson, always current with no re-deploy:
+// data/oral-quiz.json. The endpoint serves every /addquiz builder
+// lesson, always current with no re-deploy:
 //   GET /quiz-data → {ok, lessons:[{lessonId, lessonTitle, wordCount}]}
 //   GET /quiz-data?lesson=<id> → {ok, lesson:{lessonId, lessonTitle,
-//     words:[{word, wordId, files:[base64, base64, base64]}]}}
-// Auth is the shared GETCODE_REGISTRY_SECRET (Bearer). The call goes
-// through the TELEGRAM_BOT service binding (a Worker cannot fetch
-// another Worker on the same account via its public *.workers.dev URL
-// — Cloudflare error 1042), exactly like the registry fetch: an
-// absolute-URL Request, no AbortSignal. If the endpoint is unreachable
-// or returns no-lesson, the quiz is unavailable — said plainly, never
-// a crash and never a stale fallback.
+//     words:[{word, wordId, audio, correctSlot}]}}
+// where audio is the single voice as ONE base64 string and correctSlot
+// is 0|1|2. Auth is the shared GETCODE_REGISTRY_SECRET (Bearer). The
+// call goes through the TELEGRAM_BOT service binding (a Worker cannot
+// fetch another Worker on the same account via its public
+// *.workers.dev URL — Cloudflare error 1042), exactly like the
+// registry fetch: an absolute-URL Request, no AbortSignal. If the
+// endpoint is unreachable or returns no-lesson, the quiz is
+// unavailable — said plainly, never a crash and never a stale fallback.
+// The old 3-file shape ({files:[...]}) is OBSOLETE: the loader drops
+// old-shape words, so a lesson has no quiz data until the admin
+// re-records its words with the new /addquiz (L1_03 currently has
+// none).
 //
-// Audio handling: the full lesson is fetched once per word turn
-// (list at menu time, full lesson at quiz start and again for each
-// following word). The audio is NEVER stored in the quiz state: one
-// full lesson is ~115 KB of base64 and the DO user record shares one
-// 128 KB value — storing it would blow the limit. The state keeps
-// only the word list (word + wordId); each word's base64 rides the
-// word task ("oralquiz-word") in the same request that fetched it.
-// The task executor (src/messenger-core.js) decodes the base64 and
-// uploads the bytes — no reliance on Meta fetching a URL.
+// Audio handling: the full lesson is fetched ONCE at quiz start and
+// kept in the quiz state — a 4-word single-voice lesson is ~45 KB of
+// base64, well under the 128 KB DO value limit, so the per-word
+// re-fetch from the 3-voice build is gone. The state keeps the word
+// list WITH its audio (word + wordId + audio + correctSlot); each
+// word's base64 rides the word task ("oralquiz-word") in the same
+// request that plays it. The task executor (src/messenger-core.js)
+// decodes the base64 and uploads the bytes — no reliance on Meta
+// fetching a URL.
+//
+// Shared cross-bot state (2026-11-29, keyed by the student's CODE):
+// progress + completion live on the Telegram Worker, reached through
+// the same binding + Bearer:
+//   GET /quiz-progress?code=<code>&lesson=<lessonId>
+//     → {ok, found, completed:{score,total,at}|null,
+//        progress:{lessonId,wordIndex,marks,score,total,updatedAt}|null}
+//       wordIndex is the NEXT word to solve.
+//   POST /quiz-progress {code, lessonId, wordIndex, marks, score, total}
+//     → {ok, progress} — saved after EACH solved word.
+//   POST /quiz-done {code, lessonId, score, total}
+//     → {ok, done} — saved at quiz end (also deletes the progress
+//       record). Marks cross the wire as [{poll:0|1, record:0|1}, …]
+//       (Telegram's shape); locally they are {answer, record} — the
+//       toSharedMarks / fromSharedMarks mappers convert at the edge.
+// A student with no code has no shared state (per-platform only).
+// The per-platform results stay in this Worker's DO under
+// oral:quiz:<psid> (the adminStore dep), mirroring Telegram's
+// oral:quiz:<userId> shape — the local layer underneath the shared
+// one.
+//
+// Per-word Shafawy posting (2026-11-29): after EACH solved word (pick
+// + recording both done) the RUNNING lesson score is POSTed to the
+// Shafawy Sheet via the existing shafawy-sheet.js task (platform
+// "مسنجر", fire-and-forget — a Sheet failure never changes the
+// reply). The macro upserts by code+lesson and recomputes the total,
+// so repeated increasing posts are safe and the final post is
+// idempotent.
 //
 // Differences from Telegram, all Messenger-shaped:
 // - No poll: the answer is a bare number ("١" / "2"), parsed by
 //   parseQuizAnswer (Arabic-Indic digits folded, like every number
 //   in this bot). A non-number while awaiting an answer re-asks.
-// - No ctx.waitUntil / inBackground: the word's voices ride a plan
+// - No ctx.waitUntil / inBackground: the word's voice rides a plan
 //   task ("oralquiz-word") so the SAME order lands on both live
 //   paths — the Botcake envelope carries no voices, and the webhook
-//   path sends plan texts before tasks. The task sends the voices,
-//   their number captions and the question, in order, directly.
-// - The grade POST also rides a plan task ("oralquiz-grade"): the
-//   finish returns the final score text on the envelope and the Sheet
-//   write runs as the task. A Sheet failure never changes the reply.
-// - Results live in this Worker's DO under oral:quiz:<psid> (the
-//   adminStore dep), mirroring Telegram's oral:quiz:<userId> shape.
+//   path sends plan texts before tasks. The task sends the voice and
+//   the question, in order, directly. The per-word grade rides the
+//   same word task (task.grade); the final grade rides the finish
+//   task ("oralquiz-grade").
 // - Recording validation: Messenger's webhook audio attachment
 //   carries no duration metadata, so the duration is read from the
 //   MP4 container's mvhd box (best effort — unparseable means accept
@@ -59,31 +92,36 @@
 export const ORAL_QUIZ_BUTTON = "🎙 اختبار الشفوي";
 export const ORAL_QUIZ_LESSON_ID = "m_learn_l1_03";
 export const ORAL_QUIZ_MARKS_PER_WORD = 2;
-// Caption of each of the 3 voice messages, by slot (shuffled) position.
-export const ORAL_QUIZ_SLOT_CAPTIONS = ["١", "٢", "٣"];
 export const ORAL_QUIZ_RESULT_PREFIX = "oral:quiz:";
 export const ORAL_QUIZ_CANCEL_TEXT = "✅ تم إلغاء اختبار الشفوي.";
 export const ORAL_QUIZ_NO_LESSON_TEXT = "افتح درس فيه اختبار شفوي الأول، وبعدين اضغط «🎙 اختبار الشفوي».";
 export const ORAL_QUIZ_UNAVAILABLE_TEXT = "⚠️ الاختبار الشفوي غير متاح حاليًا — جرّب لاحقًا.";
 
-// Live quiz-data endpoint on the Telegram Worker (see the header).
+// Live quiz endpoints on the Telegram Worker (see the header).
 // The binding fetch rewrites the public host to the internal one;
 // the public URL here is only the address shape it expects.
 export const QUIZ_DATA_BASE_URL = "https://coptic-dictionary-bot.abr429701.workers.dev";
 export const QUIZ_DATA_PATH = "/quiz-data";
+export const QUIZ_PROGRESS_PATH = "/quiz-progress";
+export const QUIZ_DONE_PATH = "/quiz-done";
 
-// One endpoint call. Never throws: null on any failure (no secret,
-// network error, non-2xx, unparsable body) — the caller treats it as
-// "quiz unavailable". No AbortSignal in the init: the service binding
-// rejects it.
-async function quizDataCall(path, { baseUrl, secret, fetchImpl } = {}) {
+// One endpoint call (GET or POST with a JSON body). Never throws:
+// null on any failure (no secret, network error, non-2xx,
+// unparsable body) — the caller treats it as "quiz unavailable" /
+// "shared state unreachable" (fail open). No AbortSignal in the init:
+// the service binding rejects it.
+async function quizEndpointCall(path, { method = "GET", body = null, baseUrl, secret, fetchImpl } = {}) {
   const key = String(secret ?? "").trim();
   if (!key) return null;
   const fetchFn = fetchImpl ?? globalThis.fetch;
   try {
     const resp = await fetchFn(`${String(baseUrl ?? QUIZ_DATA_BASE_URL).replace(/\/$/, "")}${path}`, {
-      method: "GET",
-      headers: { authorization: `Bearer ${key}` },
+      method,
+      headers: {
+        authorization: `Bearer ${key}`,
+        ...(body != null ? { "content-type": "application/json" } : {}),
+      },
+      ...(body != null ? { body: JSON.stringify(body) } : {}),
     });
     if (!resp?.ok) return null;
     try { return await resp.json(); } catch { return null; }
@@ -96,25 +134,43 @@ async function quizDataCall(path, { baseUrl, secret, fetchImpl } = {}) {
 // Null when the endpoint cannot be reached (the menu then shows no
 // quiz button — never a stale list).
 export async function listQuizLessons(opts = {}) {
-  const data = await quizDataCall(QUIZ_DATA_PATH, opts);
+  const data = await quizEndpointCall(QUIZ_DATA_PATH, opts);
   if (!data || data.ok !== true || !Array.isArray(data.lessons)) return null;
   return data.lessons
     .filter((l) => l?.lessonId)
     .map((l) => ({ lessonId: String(l.lessonId), lessonTitle: String(l.lessonTitle ?? l.lessonId), wordCount: Number(l.wordCount ?? 0) }));
 }
 
+// A valid new-shape word: one single voice as base64 + a correct slot
+// 0|1|2. Anything else (notably the old {files:[...]} shape) is not a
+// quiz word and is dropped by the loader — never served.
+export function isValidQuizWord(word) {
+  if (!word || typeof word !== "object") return false;
+  if (typeof word.word !== "string" || !word.word.trim()) return false;
+  if (typeof word.wordId !== "string" || !word.wordId) return false;
+  if (typeof word.audio !== "string" || !word.audio) return false;
+  return Number.isInteger(word.correctSlot) && word.correctSlot >= 0 && word.correctSlot <= 2;
+}
+
+export function normalizeQuizWord(word, index = 0) {
+  if (!word || typeof word !== "object") return null;
+  const normalized = {
+    word: String(word.word ?? "").trim(),
+    wordId: String(word.wordId ?? "") || `w${index}`,
+    audio: String(word.audio ?? ""),
+    correctSlot: Number.isInteger(word.correctSlot) ? word.correctSlot : -1,
+  };
+  return isValidQuizWord(normalized) ? normalized : null;
+}
+
 // One full lesson: {lessonId, lessonTitle, words:[{word, wordId,
-// files:[base64, base64, base64]}]}. Words with fewer than 3 variants
-// cannot be quizzed fairly and are dropped. Null on no-lesson or any
-// failure.
+// audio, correctSlot}]}. Null on no-lesson or any failure.
 export async function fetchQuizLesson(lessonId, opts = {}) {
   const id = String(lessonId ?? "").trim();
   if (!id) return null;
-  const data = await quizDataCall(`${QUIZ_DATA_PATH}?lesson=${encodeURIComponent(id)}`, opts);
+  const data = await quizEndpointCall(`${QUIZ_DATA_PATH}?lesson=${encodeURIComponent(id)}`, opts);
   if (!data || data.ok !== true || !data.lesson || !Array.isArray(data.lesson.words)) return null;
-  const words = data.lesson.words
-    .filter((w) => w?.word && Array.isArray(w.files) && w.files.length >= 3)
-    .map((w) => ({ word: String(w.word), wordId: String(w.wordId ?? ""), files: w.files.slice(0, 3).map((f) => String(f)) }));
+  const words = data.lesson.words.map((w, i) => normalizeQuizWord(w, i)).filter(Boolean);
   if (!words.length) return null;
   return { lessonId: id, lessonTitle: String(data.lesson.lessonTitle ?? id), words };
 }
@@ -135,50 +191,49 @@ export function quizTotalMarks(words) {
   return (Array.isArray(words) ? words.length : 0) * ORAL_QUIZ_MARKS_PER_WORD;
 }
 
-// Shuffle the 3 variant indices so the correct recording lands in a random
-// slot each attempt (students must listen, not memorize a position).
-// Returns { order, correctPos }: order[position] is the variant index played
-// at that position; correctPos is the position holding variant 0.
-export function shuffleQuizOrder(random = Math.random) {
-  const order = [0, 1, 2];
-  for (let i = order.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(random() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  return { order, correctPos: order.indexOf(0) };
+// Total score of a marks list. Tolerates both the local shape
+// ({answer, record}) and the shared shape ({poll, record}).
+export function quizScore(marks = []) {
+  return (Array.isArray(marks) ? marks : []).reduce(
+    (sum, m) => sum + ((m?.answer ?? m?.poll ?? 0) === 1 ? 1 : 0) + ((m?.record ?? 0) === 1 ? 1 : 0),
+    0,
+  );
 }
 
-// Quiz state (parity slice — NO audio in it, see the header):
-// {lessonId, lessonTitle, words:[{word, wordId}], wordIndex, order,
-// correctPos, awaiting:"answer"|"record", marks:[{answer, record}]}.
-export function newQuizState({ lessonId, lessonTitle, words, wordIndex = 0, order = [0, 1, 2], correctPos = 0, awaiting = "answer", marks = [] } = {}) {
+// Quiz state (audio lives IN it — see the header; one lesson is
+// ~45 KB base64, well under the 128 KB DO value limit):
+// {lessonId, lessonTitle, words:[{word, wordId, audio, correctSlot}],
+//  wordIndex, correctSlot, awaiting:"answer"|"record",
+//  marks:[{answer, record}], code, studentName}.
+export function newQuizState({ lessonId, lessonTitle, words, wordIndex = 0, correctSlot = null, awaiting = "answer", marks = [], code = "", studentName = "" } = {}) {
   return {
     lessonId,
     lessonTitle,
-    words: (Array.isArray(words) ? words : []).map((w) => ({ word: String(w?.word ?? ""), wordId: String(w?.wordId ?? "") })),
+    words: (Array.isArray(words) ? words : []).map((w) => ({
+      word: String(w?.word ?? ""),
+      wordId: String(w?.wordId ?? ""),
+      audio: String(w?.audio ?? ""),
+      correctSlot: Number.isInteger(w?.correctSlot) ? w.correctSlot : -1,
+    })),
     wordIndex,
-    order,
-    correctPos,
+    correctSlot,
     awaiting,
     marks,
+    code: String(code ?? ""),
+    studentName: String(studentName ?? ""),
   };
 }
 
 // The ordered message list a word turn sends (task "oralquiz-word"):
-// voice bytes, its number caption, voice bytes, its number caption,
-// voice bytes, its number caption, then the question. The captions
-// are separate text messages — Messenger audio attachments carry no
-// caption. The audio rides as base64 (decoded + uploaded by the task
-// executor); the state never holds it.
-export function quizWordMessages(word, order) {
-  const files = Array.isArray(word?.files) ? word.files : [];
+// an optional leading text (the resume notice), then the ONE voice,
+// then the question. The audio rides as base64 (decoded + uploaded
+// by the task executor); the state holds it, the envelope never does.
+export function quizWordMessages(word, leadingText = null) {
   const messages = [];
-  (Array.isArray(order) ? order : [0, 1, 2]).forEach((variant, position) => {
-    const b64 = files[variant];
-    if (typeof b64 !== "string" || !b64) return;
-    messages.push({ kind: "audioBytes", base64: b64, contentType: "audio/ogg" });
-    messages.push({ kind: "text", text: ORAL_QUIZ_SLOT_CAPTIONS[position] });
-  });
+  if (typeof leadingText === "string" && leadingText) messages.push({ kind: "text", text: leadingText });
+  if (typeof word?.audio === "string" && word.audio) {
+    messages.push({ kind: "audioBytes", base64: word.audio, contentType: "audio/ogg" });
+  }
   messages.push({ kind: "text", text: quizAnswerQuestionText(word?.word ?? "") });
   return messages;
 }
@@ -190,8 +245,10 @@ export function base64ToBytes(b64) {
   return out;
 }
 
+// The prompt (user order 2026-11-29): with ONE voice there are no
+// "three pronunciations above" — it refers to the single voice.
 export function quizAnswerQuestionText(word) {
-  return `🎙 كلمة ${word} — اسمع التلات نطقات اللي فوق، وبعدين ابعت رقم النطق الصح: ١ أو ٢ أو ٣.`;
+  return `🎙 كلمة ${word} — اسمع الفويس، وبعدين ابعت رقم النطق الصح: ١ أو ٢ أو ٣.`;
 }
 
 export function quizAnswerReaskText() {
@@ -216,10 +273,10 @@ export function quizRecordPromptText(word) {
   return `🎙 دلوقتي انطق كلمة ${word} وسجّلها هنا.\n(للإلغاء: /cancel)`;
 }
 
-export function quizAnswerFeedbackText(word, chosenPos, correctPos) {
-  const line = chosenPos === correctPos
-    ? `✅ صح! النطق رقم ${correctPos + 1} هو الصح.`
-    : `❌ غلط — النطق الصح هو رقم ${correctPos + 1}.`;
+export function quizAnswerFeedbackText(word, chosenPos, correctSlot) {
+  const line = chosenPos === correctSlot
+    ? `✅ صح! النطق رقم ${correctSlot + 1} هو الصح.`
+    : `❌ غلط — النطق الصح هو رقم ${correctSlot + 1}.`;
   return `${line}\n\n${quizRecordPromptText(word)}`;
 }
 
@@ -234,7 +291,7 @@ export function quizFinalText(score, total, marks, words, lessonTitle) {
   const list = Array.isArray(words) ? words : [];
   for (let i = 0; i < list.length; i += 1) {
     const mark = marks?.[i] ?? { answer: 0, record: 0 };
-    lines.push(`${list[i].word}: ${(mark.answer ?? 0) + (mark.record ?? 0)}/2`);
+    lines.push(`${list[i].word}: ${((mark.answer ?? mark.poll ?? 0) + (mark.record ?? 0))}/2`);
   }
   return lines.join("\n");
 }
@@ -279,12 +336,106 @@ export function quizAlreadyDoneText(lessonTitle, score, total) {
   return `✅ انت خلصت اختبار الشفوي لدرس «${lessonTitle}» قبل كده — جبت ${score} من ${total} درجة.\nالاختبار الشفوي لكل درس بيتعمل مرة واحدة بس.`;
 }
 
+export function quizResumeText(lessonTitle, wordIndex) {
+  return `▶️ هنكمل اختبار الشفوي لدرس «${lessonTitle}» من الكلمة رقم ${wordIndex + 1}.`;
+}
+
 // One attempt per lesson: a COMPLETED result for the lesson, or null.
 // An abandoned attempt (state but no saved result) does not count.
 // The admin is exempt (trial) — the caller checks isAdmin first.
 export async function quizLessonCompleted(store, userId, lessonId) {
   const done = (await getOralQuizResult(store, userId))?.lessons?.[String(lessonId)];
   return done ? { score: done.score ?? 0, total: done.total ?? 0 } : null;
+}
+
+// ---------------------------------------------------------------------------
+// Shared cross-bot quiz state (2026-11-29) — the Telegram Worker's
+// /quiz-progress + /quiz-done endpoints, via the service binding.
+// Marks cross the wire as [{poll:0|1, record:0|1}, …] (Telegram's
+// shape); locally they are {answer, record}.
+// ---------------------------------------------------------------------------
+
+export function isValidQuizCode(code) {
+  return /^\d{6,10}$/u.test(String(code ?? "").trim());
+}
+
+// Local marks → shared marks.
+export function toSharedMarks(marks) {
+  return (Array.isArray(marks) ? marks : []).map((m) => ({
+    poll: (m?.answer ?? m?.poll ?? 0) === 1 ? 1 : 0,
+    record: (m?.record ?? 0) === 1 ? 1 : 0,
+  }));
+}
+
+// Shared marks → local marks.
+export function fromSharedMarks(marks) {
+  return (Array.isArray(marks) ? marks : []).map((m) => ({
+    answer: m?.poll === 1 ? 1 : 0,
+    record: m?.record === 1 ? 1 : 0,
+  }));
+}
+
+// Read both halves at once: { done, progress }, each null when absent.
+// Never throws — an unreachable endpoint reads as "no shared state".
+export async function getSharedQuizState(opts, code, lessonId) {
+  const empty = { done: null, progress: null };
+  if (!isValidQuizCode(code) || !lessonId) return empty;
+  const data = await quizEndpointCall(
+    `${QUIZ_PROGRESS_PATH}?code=${encodeURIComponent(String(code).trim())}&lesson=${encodeURIComponent(String(lessonId))}`,
+    opts,
+  );
+  if (!data || data.ok !== true) return empty;
+  const doneRaw = data.completed ?? null;
+  const progressRaw = data.progress ?? null;
+  const done = doneRaw && typeof doneRaw === "object" && Number.isFinite(Number(doneRaw.score))
+    ? { score: Number(doneRaw.score), total: Number(doneRaw.total), at: String(doneRaw.at ?? "") }
+    : null;
+  const progress = progressRaw && typeof progressRaw === "object" && Number.isInteger(progressRaw.wordIndex) && progressRaw.wordIndex >= 0
+    ? {
+      lessonId: String(lessonId),
+      wordIndex: progressRaw.wordIndex,
+      marks: fromSharedMarks(progressRaw.marks),
+      score: Number(progressRaw.score ?? quizScore(progressRaw.marks)),
+      total: Number(progressRaw.total ?? 0),
+      updatedAt: String(progressRaw.updatedAt ?? ""),
+    }
+    : null;
+  return { done, progress };
+}
+
+// Save progress after a word is solved (answer + recording both
+// done). wordIndex is the NEXT word to solve. Returns the saved
+// progress, or null when the code/lesson is invalid or the endpoint
+// is unreachable (fail open — the quiz continues locally).
+export async function saveSharedQuizProgress(opts, code, lessonId, { wordIndex, marks, score, total }) {
+  if (!isValidQuizCode(code) || !lessonId || !Number.isInteger(wordIndex) || wordIndex < 0) return null;
+  const data = await quizEndpointCall(QUIZ_PROGRESS_PATH, {
+    ...opts,
+    method: "POST",
+    body: {
+      code: String(code).trim(),
+      lessonId: String(lessonId),
+      wordIndex,
+      marks: toSharedMarks(marks),
+      score: Number(score ?? quizScore(marks)),
+      total: Number(total ?? 0),
+    },
+  });
+  return data?.ok === true ? (data.progress ?? null) : null;
+}
+
+// Mark a lesson completed for the code (at quiz end) and clear any
+// in-progress record, so a later start blocks instead of resuming.
+// Returns the saved done record, or null on invalid input /
+// unreachable endpoint.
+export async function saveSharedQuizDone(opts, code, lessonId, { score, total }) {
+  if (!isValidQuizCode(code) || !lessonId) return null;
+  const data = await quizEndpointCall(QUIZ_DONE_PATH, {
+    ...opts,
+    method: "POST",
+    body: { code: String(code).trim(), lessonId: String(lessonId), score: Number(score ?? 0), total: Number(total ?? 0) },
+  });
+  return data?.ok === true ? (data.done ?? null) : null;
 }
 
 // ---------------------------------------------------------------------------

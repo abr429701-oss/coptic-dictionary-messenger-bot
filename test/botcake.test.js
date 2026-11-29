@@ -2,7 +2,7 @@
 // names) and the flat JSON envelope the flow maps to variables.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseBotcakeInput, planToBotcakeEnvelope, normalizeBotcakeCommandText } from "../src/index.js";
+import { parseBotcakeInput, planToBotcakeEnvelope, normalizeBotcakeCommandText, botcakeTextTurnKind } from "../src/index.js";
 
 const url = (qs = "") => new URL(`https://example.workers.dev/botcake${qs}`);
 
@@ -201,4 +201,24 @@ test("normalizeBotcakeCommandText maps quick-reply button labels to commands", (
   assert.equal(normalizeBotcakeCommandText("/learn"), "/learn");
   assert.equal(normalizeBotcakeCommandText("  تعلم  "), "/learn");
   assert.equal(normalizeBotcakeCommandText(""), "");
+});
+
+test("botcakeTextTurnKind routes a voice-note URL to audio BEFORE the image gate (29 Nov recording gap)", () => {
+  // An fbcdn .mp4 URL is BOTH an image-gate match (fbcdn host) and an
+  // audio URL — audio wins, so the quiz hedge can consume it.
+  assert.equal(botcakeTextTurnKind("https://scontent-ams4-1.xx.fbcdn.net/v/t39.30808-6/123.mp4?stp=dst-mp4"), "audio");
+  assert.equal(botcakeTextTurnKind("https://cdn.fbsbx.com/v/t59.3654-21/123_n.mp4?oh=abc"), "audio");
+  assert.equal(botcakeTextTurnKind("https://cdn.test/voice.m4a"), "audio");
+  assert.equal(botcakeTextTurnKind("https://cdn.test/voice.ogg"), "audio");
+  // A photo URL stays an image turn (the get-code screenshot path).
+  assert.equal(botcakeTextTurnKind("https://scontent-ams4-1.xx.fbcdn.net/v/t1.6435-9/123.jpg?stp=dst-jpg"), "image");
+  assert.equal(botcakeTextTurnKind("https://cdn.test/photo.png"), "image");
+  // Empty text (photo/sticker/like with no text) stays the image hook.
+  assert.equal(botcakeTextTurnKind(""), "empty");
+  assert.equal(botcakeTextTurnKind("   "), "empty");
+  assert.equal(botcakeTextTurnKind(null), "empty");
+  // Anything else is plain text (words, commands, pasted links).
+  assert.equal(botcakeTextTurnKind("ⲁⲅⲁⲡⲏ"), "text");
+  assert.equal(botcakeTextTurnKind("/learn"), "text");
+  assert.equal(botcakeTextTurnKind("https://example.com/page"), "text");
 });

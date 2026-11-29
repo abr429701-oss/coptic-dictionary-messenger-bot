@@ -807,16 +807,19 @@ export async function executeMessengerTask(env, task, from, fetchImpl = globalTh
     return true;
   }
   // Oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29): one word
-  // turn — the 3 pronunciation voices, each followed by its slot-number
-  // caption, then the question — sent directly, in order. The Botcake
-  // envelope carries no voices and the webhook path sends plan texts
-  // before tasks, so the whole word turn rides this task on both paths
-  // (the plan's texts stay empty). The voices ride as base64 (the live
-  // /quiz-data endpoint inlines them; the quiz state never holds audio
-  // — one lesson is ~115 KB and the DO value limit is 128 KB), decoded
-  // here and uploaded as bytes, so nothing depends on Meta fetching a
-  // URL. A failed send never stops the rest of the sequence; the return
-  // says whether every message landed.
+  // turn — the single voice, then the question — sent directly, in
+  // order. The Botcake envelope carries no voices and the webhook path
+  // sends plan texts before tasks, so the whole word turn rides this
+  // task on both paths (the plan's texts stay empty). The voice rides
+  // as base64 (the live /quiz-data endpoint inlines it; the quiz state
+  // holds the lesson audio — one lesson is ~45 KB and the DO value
+  // limit is 128 KB), decoded here and uploaded as bytes, so nothing
+  // depends on Meta fetching a URL. A failed send never stops the rest
+  // of the sequence; the return says whether every message landed.
+  // The task may also carry task.grade (the RUNNING score after the
+  // word just solved): it is POSTed to the Shafawy Sheet after the
+  // messages go out — fire-and-forget, a Sheet failure never changes
+  // the reply and never flips the return.
   if (type === "oralquiz-word") {
     const to = String(task.to ?? from ?? "");
     if (!to || !Array.isArray(task.messages)) return false;
@@ -835,6 +838,10 @@ export async function executeMessengerTask(env, task, from, fetchImpl = globalTh
         continue;
       }
       if (!result?.ok) allOk = false;
+    }
+    if (task.grade && typeof task.grade === "object") {
+      const posted = await postShafawyGrade(env.SHAFAWY_SHEET_URL, env.SHAFAWY_SHEET_SECRET, task.grade, fetchImpl);
+      if (!posted.ok) console.error("Shafawy grade post failed", posted.error, "lesson", task.grade.lesson ?? "");
     }
     return allOk;
   }

@@ -1,8 +1,15 @@
 // Oral quiz (اختبار الشفوي) on Messenger — unit tests for
 // src/oral-quiz.js + the E2E flow through createMessengerParity +
 // the task executor in src/messenger-core.js. No live network: the
-// /quiz-data endpoint is a fake binding fetch, the recording download
-// is a fake fetch, the Shafawy Sheet is a fake fetch.
+// /quiz-data + /quiz-progress + /quiz-done endpoints are a fake
+// binding fetch, the recording download is a fake fetch, the Shafawy
+// Sheet is a fake fetch.
+//
+// SINGLE-VOICE design (2026-11-29): one voice per word (base64
+// `audio` + fixed `correctSlot`, no shuffling), the lesson fetched
+// once at quiz start and kept in the quiz state, shared progress /
+// completion by student code, per-word Shafawy posting, and the quiz
+// button ONLY inside the lesson view (never in the level menu).
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -20,13 +27,19 @@ import {
   fetchQuizLesson,
   quizLessonWord,
   quizTotalMarks,
-  shuffleQuizOrder,
+  quizScore,
   quizWordMessages,
   base64ToBytes,
   parseQuizAnswer,
   parseMp4Duration,
   validateQuizRecording,
   QUIZ_RECORD_MIN_BYTES,
+  isValidQuizCode,
+  toSharedMarks,
+  fromSharedMarks,
+  getSharedQuizState,
+  saveSharedQuizProgress,
+  saveSharedQuizDone,
 } from "../src/oral-quiz.js";
 import { executeMessengerTask } from "../src/messenger-core.js";
 
@@ -36,22 +49,26 @@ const USER_PSID = "987654321098765";
 const b64 = (s) => Buffer.from(s).toString("base64");
 
 // Two-word lesson (the real L1_03 has 4 — two is enough to exercise
-// advance + finish, and keeps the test fast).
+// advance + finish, and keeps the test fast). Single-voice shape:
+// one base64 voice + the fixed correct slot (word 0: ٢, word 1: ١).
 const QUIZ_LESSON = {
   lessonId: ORAL_QUIZ_LESSON_ID,
   lessonTitle: "الدرس الاول",
   words: [
-    { word: "Ⲁⲧ", wordId: "w0", files: [b64("OggS-at-correct"), b64("OggS-at-wrong1"), b64("OggS-at-wrong2")] },
-    { word: "Ⲧⲁ", wordId: "w1", files: [b64("OggS-ta-correct"), b64("OggS-ta-wrong1"), b64("OggS-ta-wrong2")] },
+    { word: "Ⲁⲧ", wordId: "w0", audio: b64("OggS-at-single"), correctSlot: 1 },
+    { word: "Ⲧⲁ", wordId: "w1", audio: b64("OggS-ta-single"), correctSlot: 0 },
   ],
 };
 
 // Fake TELEGRAM_BOT service binding: answers /quiz-data (list + one
-// full lesson) and /getcode-registry. Records every call (the quiz
-// fetch must carry the Bearer secret and NO AbortSignal — the binding
-// rejects it).
-function makeBindingFetch({ registryEntry = null, quizLesson = QUIZ_LESSON, quizDown = false } = {}) {
+// full lesson), /getcode-registry, /quiz-progress (GET + POST) and
+// /quiz-done (POST). Records every call (the quiz fetch must carry
+// the Bearer secret and NO AbortSignal — the binding rejects it).
+// Shared state is a live store so tests can seed progress/done and
+// observe what the flow wrote.
+function makeBindingFetch({ registryEntry = null, quizLesson = QUIZ_LESSON, quizDown = false, shared = null } = {}) {
   const calls = [];
+  const sharedStore = shared ?? { progress: null, done: null };
   const fn = async (url, options = {}) => {
     calls.push({ url: String(url), options });
     const u = new URL(String(url));
@@ -67,9 +84,28 @@ function makeBindingFetch({ registryEntry = null, quizLesson = QUIZ_LESSON, quiz
     if (u.pathname === "/getcode-registry") {
       return { ok: true, json: async () => (registryEntry ?? { found: false }) };
     }
+    if (u.pathname === "/quiz-progress") {
+      if (quizDown) return { ok: false, status: 500, json: async () => ({}) };
+      if ((options.method ?? "GET") === "GET") {
+        const progress = sharedStore.progress;
+        const done = sharedStore.done;
+        return { ok: true, json: async () => ({ ok: true, found: Boolean(progress || done), completed: done, progress }) };
+      }
+      const body = JSON.parse(String(options.body ?? "{}"));
+      sharedStore.progress = { lessonId: body.lessonId, wordIndex: body.wordIndex, marks: body.marks, score: body.score, total: body.total, updatedAt: "2026-11-29T07:00:00.000Z" };
+      return { ok: true, json: async () => ({ ok: true, progress: sharedStore.progress }) };
+    }
+    if (u.pathname === "/quiz-done") {
+      if (quizDown) return { ok: false, status: 500, json: async () => ({}) };
+      const body = JSON.parse(String(options.body ?? "{}"));
+      sharedStore.done = { lessonId: body.lessonId, score: body.score, total: body.total, at: "2026-11-29T07:00:00.000Z" };
+      sharedStore.progress = null;
+      return { ok: true, json: async () => ({ ok: true, done: sharedStore.done }) };
+    }
     return { ok: false, status: 404, json: async () => ({}) };
   };
   fn.calls = calls;
+  fn.shared = sharedStore;
   return fn;
 }
 
@@ -109,19 +145,13 @@ function makeParity(deps = {}) {
   });
 }
 
-// The word task of a plan: 7 messages (3 audioBytes + 3 captions +
-// the question). Returns the position (0-2) holding the CORRECT
-// variant (files[0]) — the answer the test must send.
-function correctPosOf(task, word) {
-  const audios = task.messages.filter((m) => m.kind === "audioBytes");
-  assert.equal(audios.length, 3);
-  const idx = audios.findIndex((m) => m.base64 === word.files[0]);
-  assert.notEqual(idx, -1, "the correct variant is one of the 3 voices");
-  return idx;
-}
-
 function planTexts(plan) {
   return (plan?.texts ?? []).map((t) => t.text).join("\n");
+}
+
+function lastQuickReplies(plan) {
+  const last = (plan?.texts ?? []).at(-1);
+  return last?.quickReplies ?? [];
 }
 
 // ---------------------------------------------------------------------------
@@ -142,28 +172,23 @@ test("parseQuizAnswer folds Arabic-Indic / Persian digits and rejects the rest",
   assert.equal(parseQuizAnswer(null), null);
 });
 
-test("shuffleQuizOrder is a permutation of [0,1,2] with correctPos pointing at variant 0", () => {
-  for (let seed = 0; seed < 20; seed += 1) {
-    let s = seed + 1;
-    const random = () => { s = (s * 1103515245 + 12345) % 2147483648; return s / 2147483648; };
-    const { order, correctPos } = shuffleQuizOrder(random);
-    assert.deepEqual([...order].sort(), [0, 1, 2]);
-    assert.equal(order[correctPos], 0);
-  }
-});
-
-test("quizWordMessages sends 3 voices + 3 number captions + the question, in order", () => {
-  const messages = quizWordMessages(QUIZ_LESSON.words[0], [2, 0, 1]);
-  assert.equal(messages.length, 7);
-  assert.deepEqual(messages.map((m) => m.kind), ["audioBytes", "text", "audioBytes", "text", "audioBytes", "text", "text"]);
-  assert.equal(messages[0].base64, QUIZ_LESSON.words[0].files[2]);
-  assert.equal(messages[1].text, "١");
-  assert.equal(messages[2].base64, QUIZ_LESSON.words[0].files[0]);
-  assert.equal(messages[3].text, "٢");
-  assert.equal(messages[4].base64, QUIZ_LESSON.words[0].files[1]);
-  assert.equal(messages[5].text, "٣");
-  assert.match(messages[6].text, /Ⲁⲧ/);
-  assert.match(messages[6].text, /١ أو ٢ أو ٣/);
+test("quizWordMessages sends ONE voice + the question, in order (no captions, no shuffling)", () => {
+  const messages = quizWordMessages(QUIZ_LESSON.words[0]);
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages.map((m) => m.kind), ["audioBytes", "text"]);
+  assert.equal(messages[0].base64, QUIZ_LESSON.words[0].audio);
+  assert.equal(messages[0].contentType, "audio/ogg");
+  // The prompt fix (user order 29 Nov): one voice — no "three
+  // pronunciations above".
+  assert.match(messages[1].text, /Ⲁⲧ/);
+  assert.match(messages[1].text, /اسمع الفويس/);
+  assert.match(messages[1].text, /١ أو ٢ أو ٣/);
+  assert.doesNotMatch(messages[1].text, /التلات نطقات/);
+  // A leading text (the resume notice) rides first.
+  const resumed = quizWordMessages(QUIZ_LESSON.words[1], "▶️ هنكمل من الكلمة رقم 2.");
+  assert.equal(resumed.length, 3);
+  assert.equal(resumed[0].text, "▶️ هنكمل من الكلمة رقم 2.");
+  assert.equal(resumed[1].base64, QUIZ_LESSON.words[1].audio);
 });
 
 test("base64ToBytes round-trips", () => {
@@ -178,9 +203,12 @@ test("quizLessonWord finds by wordId, falls back to the index", () => {
   assert.equal(quizLessonWord(null, "w0", 0), null);
 });
 
-test("quizTotalMarks is 2 per word", () => {
+test("quizTotalMarks is 2 per word; quizScore tolerates both marks shapes", () => {
   assert.equal(quizTotalMarks(QUIZ_LESSON.words), 4);
   assert.equal(quizTotalMarks([]), 0);
+  assert.equal(quizScore([{ answer: 1, record: 1 }, { answer: 0, record: 1 }]), 3);
+  assert.equal(quizScore([{ poll: 1, record: 1 }, { poll: 0, record: 1 }]), 3);
+  assert.equal(quizScore([]), 0);
 });
 
 test("isQuizAudioUrlText accepts voice-note URLs only", () => {
@@ -191,6 +219,15 @@ test("isQuizAudioUrlText accepts voice-note URLs only", () => {
   assert.equal(isQuizAudioUrlText("https://cdn.test/voice"), false);
   assert.equal(isQuizAudioUrlText("hello"), false);
   assert.equal(isQuizAudioUrlText(""), false);
+});
+
+test("shared-marks mappers convert poll <-> answer at the edge", () => {
+  assert.deepEqual(toSharedMarks([{ answer: 1, record: 0 }, { answer: 0, record: 1 }]), [{ poll: 1, record: 0 }, { poll: 0, record: 1 }]);
+  assert.deepEqual(fromSharedMarks([{ poll: 1, record: 0 }, { poll: 0, record: 1 }]), [{ answer: 1, record: 0 }, { answer: 0, record: 1 }]);
+  assert.equal(isValidQuizCode("5307205"), true);
+  assert.equal(isValidQuizCode("12345"), false);
+  assert.equal(isValidQuizCode(""), false);
+  assert.equal(isValidQuizCode(null), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -238,7 +275,7 @@ test("validateQuizRecording: size gate, duration gate, fail-open on unparseable"
 });
 
 // ---------------------------------------------------------------------------
-// /quiz-data endpoint client
+// /quiz-data endpoint client (new single-voice shape)
 // ---------------------------------------------------------------------------
 
 test("listQuizLessons + fetchQuizLesson call the endpoint with the Bearer secret and no signal", async () => {
@@ -249,7 +286,7 @@ test("listQuizLessons + fetchQuizLesson call the endpoint with the Bearer secret
   const lesson = await fetchQuizLesson(ORAL_QUIZ_LESSON_ID, opts);
   assert.equal(lesson.lessonTitle, "الدرس الاول");
   assert.equal(lesson.words.length, 2);
-  assert.deepEqual(lesson.words[0].files, QUIZ_LESSON.words[0].files);
+  assert.deepEqual(lesson.words[0], QUIZ_LESSON.words[0]);
   for (const call of binding.calls) {
     assert.match(call.url, /^https:\/\/telegram\.test\/quiz-data/);
     assert.equal(call.options.headers.authorization, "Bearer test-registry-secret");
@@ -270,67 +307,131 @@ test("endpoint client returns null on no-lesson, on a down endpoint, on no secre
   assert.equal(await fetchQuizLesson("m_learn_l1_04", okOpts), null);
   assert.equal(await listQuizLessons({ baseUrl: "https://telegram.test", secret: "", fetchImpl: binding }), null);
   assert.equal(await fetchQuizLesson(ORAL_QUIZ_LESSON_ID, { baseUrl: "https://telegram.test", secret: "s", fetchImpl: async () => { throw new Error("boom"); } }), null);
-  // A word with fewer than 3 variants cannot be quizzed and is dropped.
-  const thin = makeBindingFetch({ quizLesson: { ...QUIZ_LESSON, words: [{ word: "Ⲁⲧ", wordId: "w0", files: [b64("x")] }] } });
+  // An old-shape word ({files:[...]}) is obsolete and is dropped; a
+  // lesson with only old-shape words has no quiz data.
+  const old = makeBindingFetch({ quizLesson: { ...QUIZ_LESSON, words: [{ word: "Ⲁⲧ", wordId: "w0", files: [b64("x"), b64("y"), b64("z")] }] } });
+  assert.equal(await fetchQuizLesson(ORAL_QUIZ_LESSON_ID, { baseUrl: "https://telegram.test", secret: "s", fetchImpl: old }), null);
+  // A word with no audio, or a correctSlot outside 0..2, is dropped.
+  const thin = makeBindingFetch({ quizLesson: { ...QUIZ_LESSON, words: [{ word: "Ⲁⲧ", wordId: "w0", audio: "", correctSlot: 1 }] } });
   assert.equal(await fetchQuizLesson(ORAL_QUIZ_LESSON_ID, { baseUrl: "https://telegram.test", secret: "s", fetchImpl: thin }), null);
+});
+
+// ---------------------------------------------------------------------------
+// Shared cross-bot state client (/quiz-progress + /quiz-done)
+// ---------------------------------------------------------------------------
+
+test("shared state client: read, save progress, save done — Bearer, no signal, poll/record marks", async () => {
+  const binding = makeBindingFetch();
+  const opts = { baseUrl: "https://telegram.test", secret: "test-registry-secret", fetchImpl: binding };
+  // Empty at first.
+  assert.deepEqual(await getSharedQuizState(opts, "5307205", ORAL_QUIZ_LESSON_ID), { done: null, progress: null });
+  // Save progress after word 0: marks cross as poll/record.
+  const saved = await saveSharedQuizProgress(opts, "5307205", ORAL_QUIZ_LESSON_ID, { wordIndex: 1, marks: [{ answer: 1, record: 1 }], score: 2, total: 4 });
+  assert.equal(saved.wordIndex, 1);
+  assert.deepEqual(saved.marks, [{ poll: 1, record: 1 }]);
+  const progressCall = binding.calls.find((c) => c.url.includes("/quiz-progress") && c.options.method === "POST");
+  assert.ok(progressCall, "progress was POSTed");
+  assert.equal(progressCall.options.headers.authorization, "Bearer test-registry-secret");
+  assert.equal(progressCall.options.signal, undefined);
+  assert.deepEqual(JSON.parse(progressCall.options.body), { code: "5307205", lessonId: ORAL_QUIZ_LESSON_ID, wordIndex: 1, marks: [{ poll: 1, record: 1 }], score: 2, total: 4 });
+  // Read back: marks come back as local answer/record.
+  const read = await getSharedQuizState(opts, "5307205", ORAL_QUIZ_LESSON_ID);
+  assert.equal(read.progress.wordIndex, 1);
+  assert.deepEqual(read.progress.marks, [{ answer: 1, record: 1 }]);
+  assert.equal(read.done, null);
+  // Done: the progress record is cleared by the endpoint.
+  const done = await saveSharedQuizDone(opts, "5307205", ORAL_QUIZ_LESSON_ID, { score: 4, total: 4 });
+  assert.equal(done.score, 4);
+  const doneCall = binding.calls.find((c) => c.url.includes("/quiz-done"));
+  assert.deepEqual(JSON.parse(doneCall.options.body), { code: "5307205", lessonId: ORAL_QUIZ_LESSON_ID, score: 4, total: 4 });
+  const after = await getSharedQuizState(opts, "5307205", ORAL_QUIZ_LESSON_ID);
+  assert.equal(after.done.score, 4);
+  assert.equal(after.progress, null);
+  // Invalid code never calls the endpoint.
+  const before = binding.calls.length;
+  assert.equal(await saveSharedQuizProgress(opts, "123", ORAL_QUIZ_LESSON_ID, { wordIndex: 1, marks: [], score: 0, total: 4 }), null);
+  assert.equal(await saveSharedQuizDone(opts, "", ORAL_QUIZ_LESSON_ID, { score: 0, total: 4 }), null);
+  assert.deepEqual(await getSharedQuizState(opts, "abc", ORAL_QUIZ_LESSON_ID), { done: null, progress: null });
+  assert.equal(binding.calls.length, before);
+});
+
+// ---------------------------------------------------------------------------
+// Placement: quiz button ONLY inside the lesson view
+// ---------------------------------------------------------------------------
+
+test("level menu never shows the quiz button (admin or not); the lesson view does (admin only, with data)", async () => {
+  const parity = makeParity();
+  // Level menu: no oralquiz item, no "اختبار شفوي" text — even for the
+  // admin, even when the lesson has quiz data (user order 29 Nov).
+  const adminItems = levelMenuItems("m_learn_l1", undefined, { admin: true, quizLessonIds: new Set([ORAL_QUIZ_LESSON_ID]) });
+  assert.equal(adminItems.some((i) => i.type === "oralquiz"), false);
+  assert.doesNotMatch(levelMenuText("m_learn_l1", undefined, { admin: true, quizLessonIds: new Set([ORAL_QUIZ_LESSON_ID]) }), /اختبار شفوي/);
+  const menu = await parity.handleText(ADMIN_PSID, "/learn");
+  assert.ok(menu, "level picker");
+  const level1 = await parity.handleText(ADMIN_PSID, "1");
+  assert.doesNotMatch(planTexts(level1), /اختبار شفوي/);
+  // Lesson view: the admin sees the quiz quick reply on the lesson
+  // that has quiz data; a student never does.
+  const lesson = await parity.handlePick(ADMIN_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  const replies = lastQuickReplies(lesson);
+  const quizReply = replies.find((r) => r.title === ORAL_QUIZ_BUTTON);
+  assert.ok(quizReply, "quiz quick reply in the lesson view");
+  assert.equal(quizReply.payload, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
+  const userLesson = await parity.handlePick(USER_PSID, `learn|lesson:${ORAL_QUIZ_LESSON_ID}`);
+  assert.equal(lastQuickReplies(userLesson).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
+  // A lesson with no quiz data gets no quiz button, even for the admin.
+  const noData = await parity.handlePick(ADMIN_PSID, "learn|lesson:m_learn_l1_04");
+  assert.equal(lastQuickReplies(noData).some((r) => r.title === ORAL_QUIZ_BUTTON), false);
 });
 
 // ---------------------------------------------------------------------------
 // E2E through createMessengerParity
 // ---------------------------------------------------------------------------
 
-test("level menu shows the quiz button after its lesson (admin only)", async () => {
-  const parity = makeParity();
-  const adminItems = levelMenuItems("m_learn_l1", undefined, { admin: true, quizLessonIds: new Set([ORAL_QUIZ_LESSON_ID]) });
-  const quizIdx = adminItems.findIndex((i) => i.type === "oralquiz");
-  const lessonIdx = adminItems.findIndex((i) => i.type === "lesson" && i.lessonId === ORAL_QUIZ_LESSON_ID);
-  assert.ok(quizIdx > 0 && quizIdx === lessonIdx + 1, "quiz button sits right after its lesson");
-  assert.equal(adminItems[quizIdx].label, ORAL_QUIZ_BUTTON);
-  assert.equal(adminItems[quizIdx].payload, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
-  const userItems = levelMenuItems("m_learn_l1", undefined, { admin: false, quizLessonIds: new Set([ORAL_QUIZ_LESSON_ID]) });
-  assert.equal(userItems.some((i) => i.type === "oralquiz"), false);
-  const noDataItems = levelMenuItems("m_learn_l1", undefined, { admin: true, quizLessonIds: new Set() });
-  assert.equal(noDataItems.some((i) => i.type === "oralquiz"), false);
-  // The live menu (fetched list, cached) carries the button in its text.
-  const menu = await parity.handleText(ADMIN_PSID, "/learn");
-  assert.ok(menu, "level picker");
-  const level1 = await parity.handleText(ADMIN_PSID, "1");
-  assert.match(planTexts(level1), /🎙 اختبار الشفوي/);
-  const userMenu = await parity.handleText(USER_PSID, "/learn");
-  assert.ok(userMenu);
-  const userLevel1 = await parity.handleText(USER_PSID, "1");
-  assert.doesNotMatch(planTexts(userLevel1), /🎙 اختبار الشفوي/);
-  // levelMenuText with the same opts is consistent.
-  assert.match(levelMenuText("m_learn_l1", undefined, { admin: true, quizLessonIds: new Set([ORAL_QUIZ_LESSON_ID]) }), /🎙 اختبار الشفوي/);
-});
-
-test("full quiz flow: start → correct answer → record → next word → finish + grade task", async () => {
+test("full quiz flow: start → correct answer → record → next word (per-word grade + shared progress) → finish + done", async () => {
   const binding = makeBindingFetch({ registryEntry: { found: true, name: "لمياء", code: "5307205" } });
   const parity = makeParity({ bindingFetch: binding });
   const start = await parity.handleText(ADMIN_PSID, "/oralquiz");
   assert.ok(start.task, "the word turn rides a task");
   assert.equal(start.task.type, "oralquiz-word");
   assert.deepEqual(start.texts, [], "the envelope carries no voices");
-  const pos0 = correctPosOf(start.task, QUIZ_LESSON.words[0]);
+  // One voice (word 0) + the fixed prompt — no captions, no shuffle.
+  assert.equal(start.task.messages.length, 2);
+  assert.equal(start.task.messages[0].base64, QUIZ_LESSON.words[0].audio);
+  assert.match(start.task.messages[1].text, /اسمع الفويس/);
+  // The lesson is fetched ONCE: the start is the only /quiz-data?lesson
+  // call in the whole run (the next word reuses the state audio).
+  assert.equal(binding.calls.filter((c) => c.url.includes("/quiz-data?lesson=")).length, 1);
   // A non-number while awaiting an answer re-asks (the wait stays open).
   const reask = await parity.handleText(ADMIN_PSID, "hello");
   assert.match(planTexts(reask), /ابعت رقم ١ أو ٢ أو ٣/);
   assert.equal(reask.task, undefined);
-  // The correct answer: feedback + record prompt, no task.
-  const feedback = await parity.handleText(ADMIN_PSID, String(pos0 + 1));
+  // Word 0's correct slot is 1 (answer "٢"): feedback + record prompt.
+  const feedback = await parity.handleText(ADMIN_PSID, "٢");
   assert.match(planTexts(feedback), /✅ صح/);
   assert.match(planTexts(feedback), /انطق كلمة Ⲁⲧ وسجّلها هنا/);
-  // A voice before the recording is awaited is not the quiz (here the
-  // recording IS awaited): the voice advances to the next word.
+  // The recording advances to word 1 — and the solved word posts the
+  // RUNNING score to the Sheet (task.grade) AND the shared progress
+  // (POST /quiz-progress, wordIndex 1).
   const next = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice1.mp4" } });
   assert.equal(next.task?.type, "oralquiz-word");
-  const pos1 = correctPosOf(next.task, QUIZ_LESSON.words[1]);
-  // A wrong answer: the correct number is named, then the record prompt.
-  const wrong = (pos1 + 1) % 3;
-  const wrongFeedback = await parity.handleText(ADMIN_PSID, String(wrong + 1));
+  assert.equal(next.task.messages[0].base64, QUIZ_LESSON.words[1].audio, "next word's voice comes from the state, no re-fetch");
+  assert.equal(binding.calls.filter((c) => c.url.includes("/quiz-data?lesson=")).length, 1, "still one lesson fetch");
+  assert.ok(next.task.grade, "per-word grade rides the next word's task");
+  assert.equal(next.task.grade.score, 2, "running score after word 0");
+  assert.equal(next.task.grade.total, 4);
+  assert.equal(next.task.grade.platform, "مسنجر");
+  assert.equal(next.task.grade.code, "5307205");
+  const progressCall = binding.calls.find((c) => c.url.includes("/quiz-progress") && c.options.method === "POST");
+  assert.ok(progressCall, "shared progress POSTed after the solved word");
+  assert.deepEqual(JSON.parse(progressCall.options.body), { code: "5307205", lessonId: ORAL_QUIZ_LESSON_ID, wordIndex: 1, marks: [{ poll: 1, record: 1 }], score: 2, total: 4 });
+  // Word 1's correct slot is 0 (answer "١"): a wrong "٢" names the
+  // correct number, then the record prompt.
+  const wrongFeedback = await parity.handleText(ADMIN_PSID, "٢");
   assert.match(planTexts(wrongFeedback), /❌ غلط/);
-  assert.match(planTexts(wrongFeedback), new RegExp(`النطق الصح هو رقم ${pos1 + 1}`));
-  // The last recording finishes the quiz: final score + grade task.
+  assert.match(planTexts(wrongFeedback), /النطق الصح هو رقم 1/);
+  // The last recording finishes the quiz: final score + grade task,
+  // and the shared completion (POST /quiz-done).
   const finish = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice2.mp4" } });
   assert.match(planTexts(finish), /جبت 3 من 4 درجة/);
   assert.match(planTexts(finish), /الدرس الاول/);
@@ -341,6 +442,9 @@ test("full quiz flow: start → correct answer → record → next word → fini
   assert.equal(finish.task.grade.platform, "مسنجر");
   assert.equal(finish.task.grade.name, "لمياء", "registry name wins");
   assert.equal(finish.task.grade.code, "5307205", "registry code wins");
+  const doneCall = binding.calls.find((c) => c.url.includes("/quiz-done"));
+  assert.ok(doneCall, "shared done POSTed at quiz end");
+  assert.deepEqual(JSON.parse(doneCall.options.body), { code: "5307205", lessonId: ORAL_QUIZ_LESSON_ID, score: 3, total: 4 });
   // One-attempt gate: the finished lesson cannot be retaken.
   const again = await parity.handleText(ADMIN_PSID, "/oralquiz");
   assert.match(planTexts(again), /خلصت اختبار الشفوي لدرس «الدرس الاول» قبل كده/);
@@ -348,11 +452,36 @@ test("full quiz flow: start → correct answer → record → next word → fini
   assert.equal(again.task, undefined);
 });
 
+test("shared progress resumes mid-quiz (cross-bot): start at word 2 with the saved marks", async () => {
+  const shared = { progress: { lessonId: ORAL_QUIZ_LESSON_ID, wordIndex: 1, marks: [{ poll: 1, record: 1 }], score: 2, total: 4, updatedAt: "2026-11-29T06:00:00.000Z" }, done: null };
+  const binding = makeBindingFetch({ registryEntry: { found: true, name: "لمياء", code: "5307205" }, shared });
+  const parity = makeParity({ bindingFetch: binding });
+  const start = await parity.handleText(ADMIN_PSID, "/oralquiz");
+  assert.equal(start.task?.type, "oralquiz-word");
+  // The resume notice rides first in the task, before the voice.
+  assert.equal(start.task.messages.length, 3);
+  assert.match(start.task.messages[0].text, /▶️ هنكمل اختبار الشفوي لدرس «الدرس الاول» من الكلمة رقم 2/);
+  assert.equal(start.task.messages[1].base64, QUIZ_LESSON.words[1].audio, "resumed at word 2");
+  // Word 1 correct ("١") + recording → 4/4 (word 0's saved marks count).
+  await parity.handleText(ADMIN_PSID, "١");
+  const finish = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
+  assert.match(planTexts(finish), /جبت 4 من 4 درجة/);
+});
+
+test("shared completion does NOT block the admin (admin exempt from the shared gate only)", async () => {
+  const shared = { progress: null, done: { lessonId: ORAL_QUIZ_LESSON_ID, score: 4, total: 4, at: "2026-11-29T06:00:00.000Z" } };
+  const binding = makeBindingFetch({ registryEntry: { found: true, name: "لمياء", code: "5307205" }, shared });
+  const parity = makeParity({ bindingFetch: binding });
+  const start = await parity.handleText(ADMIN_PSID, "/oralquiz");
+  assert.equal(start.task?.type, "oralquiz-word", "admin starts fresh despite the shared completion");
+  assert.equal(start.task.messages[0].base64, QUIZ_LESSON.words[0].audio);
+});
+
 test("a recording that fails validation is rejected and the wait stays open", async () => {
   const shortFetch = makeFetch({ recordingBytes: new Uint8Array(500) });
   const parity = makeParity({ fetchFn: shortFetch });
   await parity.handleText(ADMIN_PSID, "/oralquiz");
-  const start = await parity.handleText(ADMIN_PSID, "1"); // may be right or wrong — either way the record prompt follows
+  const start = await parity.handleText(ADMIN_PSID, "٢"); // correct for word 0 — either way the record prompt follows
   assert.match(planTexts(start), /انطق كلمة/);
   const rejected = await parity.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/short.mp4" } });
   assert.match(planTexts(rejected), /التسجيل قصير جدًا/);
@@ -360,7 +489,7 @@ test("a recording that fails validation is rejected and the wait stays open", as
   // A valid recording after the rejection advances.
   const parity2 = makeParity();
   await parity2.handleText(ADMIN_PSID, "/oralquiz");
-  await parity2.handleText(ADMIN_PSID, "1");
+  await parity2.handleText(ADMIN_PSID, "٢");
   const advanced = await parity2.handleAudio(ADMIN_PSID, { type: "audio", payload: { url: "https://cdn.test/ok.mp4" } });
   assert.equal(advanced.task?.type, "oralquiz-word");
 });
@@ -376,7 +505,7 @@ test("a voice while the quiz awaits an ANSWER is not a recording", async () => {
 test("a bare audio URL while a recording is awaited is downloaded like an attachment (Botcake shape)", async () => {
   const parity = makeParity();
   await parity.handleText(ADMIN_PSID, "/oralquiz");
-  await parity.handleText(ADMIN_PSID, "1");
+  await parity.handleText(ADMIN_PSID, "٢");
   const plan = await parity.handleText(ADMIN_PSID, "https://cdn.test/voice.mp4");
   assert.equal(plan.task?.type, "oralquiz-word", "the URL recording advanced to the next word");
 });
@@ -390,7 +519,7 @@ test("non-admin /oralquiz gets no reply; a stale non-admin quiz wait is dropped 
   // the parity slice, not the adminStore): the wait is cleared and the
   // turn is handled normally (a search, not silence).
   const states = new Map();
-  states.set(USER_PSID, { oralQuiz: { lessonId: ORAL_QUIZ_LESSON_ID, lessonTitle: "الدرس الاول", words: [{ word: "Ⲁⲧ", wordId: "w0" }], wordIndex: 0, order: [0, 1, 2], correctPos: 0, awaiting: "answer", marks: [] } });
+  states.set(USER_PSID, { oralQuiz: { lessonId: ORAL_QUIZ_LESSON_ID, lessonTitle: "الدرس الاول", words: [{ word: "Ⲁⲧ", wordId: "w0", audio: b64("x"), correctSlot: 1 }], wordIndex: 0, correctSlot: 1, awaiting: "answer", marks: [] } });
   const seeded = createMessengerParity({
     adminPsids: [ADMIN_PSID],
     getcodeRegistryBaseUrl: "https://telegram.test",
@@ -424,7 +553,7 @@ test("/oralquiz says the quiz is unavailable when the endpoint is down", async (
   assert.equal(plan.task, undefined);
 });
 
-test("menu quiz tap (learn|oralquiz) starts the quiz", async () => {
+test("lesson-view quiz tap (learn|oralquiz) starts the quiz", async () => {
   const parity = makeParity();
   const plan = await parity.handlePick(ADMIN_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
   assert.equal(plan.task?.type, "oralquiz-word");
@@ -442,39 +571,62 @@ const FAKE_ENV = {
   SHAFAWY_SHEET_SECRET: "shafawy-secret",
 };
 
-test("executeMessengerTask oralquiz-word uploads the 3 voices as bytes + sends the captions and question", async () => {
+test("executeMessengerTask oralquiz-word uploads the ONE voice as bytes + sends the question", async () => {
   const calls = [];
   const fetchImpl = async (url, options = {}) => {
     calls.push({ url: String(url), options });
     return { ok: true, json: async () => ({ recipient_id: ADMIN_PSID, message_id: "mid-1" }) };
   };
-  const messages = quizWordMessages(QUIZ_LESSON.words[0], [0, 1, 2]);
+  const messages = quizWordMessages(QUIZ_LESSON.words[0]);
   const ok = await executeMessengerTask(FAKE_ENV, { type: "oralquiz-word", to: ADMIN_PSID, messages }, ADMIN_PSID, fetchImpl);
   assert.equal(ok, true);
-  assert.equal(calls.length, 7, "3 audio uploads + 3 captions + the question");
+  assert.equal(calls.length, 2, "1 audio upload + the question");
   const uploads = calls.filter((c) => c.options.body instanceof FormData);
-  assert.equal(uploads.length, 3);
-  for (let i = 0; i < 3; i += 1) {
-    const entries = Object.fromEntries(uploads[i].options.body.entries());
-    assert.equal(entries.recipient, JSON.stringify({ id: ADMIN_PSID }));
-    const file = entries.filedata;
-    assert.equal(file.name, "voice.ogg");
-    assert.equal(file.type, "audio/ogg");
-    assert.equal(Buffer.from(await file.arrayBuffer()).toString(), `OggS-at-${["correct", "wrong1", "wrong2"][i]}`);
-  }
+  assert.equal(uploads.length, 1);
+  const entries = Object.fromEntries(uploads[0].options.body.entries());
+  assert.equal(entries.recipient, JSON.stringify({ id: ADMIN_PSID }));
+  const file = entries.filedata;
+  assert.equal(file.name, "voice.ogg");
+  assert.equal(file.type, "audio/ogg");
+  assert.equal(Buffer.from(await file.arrayBuffer()).toString(), "OggS-at-single");
   const texts = calls.filter((c) => typeof c.options.body === "string").map((c) => JSON.parse(c.options.body).message.text);
-  assert.deepEqual(texts, ["١", "٢", "٣", messages[6].text]);
+  assert.deepEqual(texts, [messages[1].text]);
 });
 
 test("executeMessengerTask oralquiz-word returns false when a send fails (and keeps going)", async () => {
   let n = 0;
   const fetchImpl = async () => {
     n += 1;
-    return n === 2 ? { ok: false, status: 500, json: async () => ({ error: { message: "boom" } }) } : { ok: true, json: async () => ({ recipient_id: ADMIN_PSID, message_id: "mid-1" }) };
+    return n === 1 ? { ok: false, status: 500, json: async () => ({ error: { message: "boom" } }) } : { ok: true, json: async () => ({ recipient_id: ADMIN_PSID, message_id: "mid-1" }) };
   };
-  const ok = await executeMessengerTask(FAKE_ENV, { type: "oralquiz-word", to: ADMIN_PSID, messages: quizWordMessages(QUIZ_LESSON.words[0], [0, 1, 2]) }, ADMIN_PSID, fetchImpl);
+  const ok = await executeMessengerTask(FAKE_ENV, { type: "oralquiz-word", to: ADMIN_PSID, messages: quizWordMessages(QUIZ_LESSON.words[0]) }, ADMIN_PSID, fetchImpl);
   assert.equal(ok, false);
-  assert.equal(n, 7, "every message was still attempted");
+  assert.equal(n, 2, "every message was still attempted");
+});
+
+test("executeMessengerTask oralquiz-word posts task.grade to the Shafawy Sheet (per-word posting)", async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    if (String(url).includes("script.google.com")) return { ok: true, json: async () => ({ ok: true, row: 3 }) };
+    return { ok: true, json: async () => ({ recipient_id: ADMIN_PSID, message_id: "mid-1" }) };
+  };
+  const grade = { name: "لمياء", code: "5307205", lesson: "الدرس الاول", score: 2, total: 4, date: "2026-11-29 06:45", platform: "مسنجر" };
+  const ok = await executeMessengerTask(FAKE_ENV, { type: "oralquiz-word", to: ADMIN_PSID, messages: quizWordMessages(QUIZ_LESSON.words[1]), grade }, ADMIN_PSID, fetchImpl);
+  assert.equal(ok, true, "the word send decides the return, not the grade post");
+  const post = calls.find((c) => c.url.includes("script.google.com"));
+  assert.ok(post, "the running grade was POSTed");
+  const body = JSON.parse(post.options.body);
+  assert.equal(body.secret, "shafawy-secret");
+  assert.equal(body.score, 2);
+  assert.equal(body.total, 4);
+  assert.equal(body.platform, "مسنجر");
+  // A Sheet failure never throws and never fails the word turn.
+  const failingImpl = async (url, options = {}) => {
+    if (String(url).includes("script.google.com")) return { ok: true, json: async () => ({ ok: false, error: "no-column" }) };
+    return { ok: true, json: async () => ({ recipient_id: ADMIN_PSID, message_id: "mid-1" }) };
+  };
+  assert.equal(await executeMessengerTask(FAKE_ENV, { type: "oralquiz-word", to: ADMIN_PSID, messages: quizWordMessages(QUIZ_LESSON.words[1]), grade }, ADMIN_PSID, failingImpl), true);
 });
 
 test("executeMessengerTask oralquiz-grade POSTs the grade to the Shafawy Sheet (fire-and-forget)", async () => {
