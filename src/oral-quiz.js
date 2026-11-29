@@ -508,19 +508,19 @@ export function parseMp4Duration(bytes) {
   const read32 = (offset) => (offset + 4 <= data.length ? view.getUint32(offset, false) : 0);
   const version = data[at + 4] ?? 0;
   if (version === 1) {
-    // v1: creation(8) + modification(8) + timescale(4) + duration(8).
-    const timescale = read32(at + 20);
+    // v1: version/flags(4) + creation(8) + modification(8) + timescale(4) + duration(8).
+    const timescale = read32(at + 24);
     if (!timescale) return null;
-    const hi = read32(at + 24);
-    const lo = read32(at + 28);
+    const hi = read32(at + 28);
+    const lo = read32(at + 32);
     const duration = hi * 0x100000000 + lo;
     if (!Number.isFinite(duration) || duration < 0) return null;
     return duration / timescale;
   }
   if (version === 0) {
-    // v0: creation(4) + modification(4) + timescale(4) + duration(4).
-    const timescale = read32(at + 12);
-    const duration = read32(at + 16);
+    // v0: version/flags(4) + creation(4) + modification(4) + timescale(4) + duration(4).
+    const timescale = read32(at + 16);
+    const duration = read32(at + 20);
     if (!timescale || !Number.isFinite(duration)) return null;
     return duration / timescale;
   }

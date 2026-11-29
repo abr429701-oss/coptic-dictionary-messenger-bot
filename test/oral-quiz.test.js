@@ -276,18 +276,29 @@ test("shared-marks mappers convert poll <-> answer at the edge", () => {
 // ---------------------------------------------------------------------------
 
 function mvhdBox({ version = 0, timescale = 1000, duration = 5000 } = {}) {
-  // "....mvhd" + version/flags + creation + modification + timescale + duration.
+  // Spec layout (box-relative, "mvhd" at 4): version/flags at 8,
+  // v0: creation(4) at 12, modification(4) at 16, timescale(4) at 20, duration(4) at 24;
+  // v1: creation(8) at 12, modification(8) at 20, timescale(4) at 28, duration(8) at 32.
+  // creation/modification carry REAL Mac-epoch timestamps (~3.87e9, 2026)
+  // on purpose: the old parser read modification_time as the timescale,
+  // so a real 5 s voice computed to ~0 s and was rejected as "short"
+  // (live 29 Nov 2026) — zero timestamps hid the bug in tests.
   const size = version === 1 ? 40 : 32;
   const buf = new Uint8Array(size);
   buf.set([0x6d, 0x76, 0x68, 0x64], 4); // "mvhd" at offset 4
   buf[8] = version;
   const view = new DataView(buf.buffer);
+  const MAC_EPOCH_2026 = 3870000000;
   if (version === 1) {
-    view.setUint32(24, timescale, false);
-    view.setUint32(32, duration, false);
+    view.setUint32(16, MAC_EPOCH_2026, false); // creation, low half
+    view.setUint32(24, MAC_EPOCH_2026, false); // modification, low half
+    view.setUint32(28, timescale, false);
+    view.setUint32(36, duration, false); // duration low half (hi at 32 is 0)
   } else {
-    view.setUint32(16, timescale, false);
-    view.setUint32(20, duration, false);
+    view.setUint32(12, MAC_EPOCH_2026, false); // creation
+    view.setUint32(16, MAC_EPOCH_2026, false); // modification
+    view.setUint32(20, timescale, false);
+    view.setUint32(24, duration, false);
   }
   // Pad to a plausible file size (≥ 1 KB) so the size gate passes.
   const out = new Uint8Array(5000);
