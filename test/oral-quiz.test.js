@@ -697,12 +697,12 @@ test("oral tap plan carries oralPhotoFirst: the paper photo goes before the quiz
   assert.equal(plan.oralPhotoFirst, true, "the admin oral-tap plan is flagged photo-first");
   assert.equal(plan.task?.type, "oralquiz-word", "the quiz still starts in the same turn");
   assert.ok(plan.attachments.some((a) => a.type === "image"), "the paper photo rides the plan");
-  // The photo-only path (non-admin) carries the flag too — its photo
-  // + caption ride the direct send, not the envelope.
+  // The student path starts the quiz too (open to all, 30 Nov 2026) —
+  // its photo + caption ride the direct send, not the envelope.
   const parity2 = makeParity();
   const nonAdmin = await parity2.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
-  assert.equal(nonAdmin.oralPhotoFirst, true, "photo-only path (non-admin) is flagged too");
-  assert.equal(nonAdmin.task, undefined);
+  assert.equal(nonAdmin.oralPhotoFirst, true, "student path is flagged too");
+  assert.equal(nonAdmin.task?.type, "oralquiz-word", "the quiz starts for students too");
 });
 
 test("a bare audio URL while a recording is awaited is downloaded like an attachment (Botcake shape)", async () => {
@@ -713,14 +713,13 @@ test("a bare audio URL while a recording is awaited is downloaded like an attach
   assert.equal(plan.task?.type, "oralquiz-word", "the URL recording advanced to the next word");
 });
 
-test("non-admin /oralquiz gets no reply; a stale non-admin quiz wait is dropped silently", async () => {
+test("non-admin /oralquiz starts the quiz; a student quiz wait answers like the admin (open to all, 30 Nov 2026)", async () => {
   const parity = makeParity();
-  const silent = await parity.handleText(USER_PSID, "/oralquiz");
-  assert.ok(!silent || (silent.texts ?? []).length === 0, "no reply at all");
-  assert.equal(silent?.task, undefined);
-  // A non-admin holding quiz state (seeded via loadState/saveState —
-  // the parity slice, not the adminStore): the wait is cleared and the
-  // turn is handled normally (a search, not silence).
+  const start = await parity.handleText(USER_PSID, "/oralquiz");
+  assert.equal(start?.task?.type, "oralquiz-word", "the quiz starts for students too");
+  // A student holding quiz state (seeded via loadState/saveState —
+  // the parity slice, not the adminStore): a non-number during the
+  // answer wait gets the re-ask, and the wait stays open.
   const states = new Map();
   states.set(USER_PSID, { oralQuiz: { lessonId: ORAL_QUIZ_LESSON_ID, lessonTitle: "الدرس الاول", words: [{ word: "Ⲁⲧ", wordId: "w0", audio: b64("x"), correctSlot: 1 }], wordIndex: 0, correctSlot: 1, awaiting: "answer", marks: [] } });
   const seeded = createMessengerParity({
@@ -733,10 +732,10 @@ test("non-admin /oralquiz gets no reply; a stale non-admin quiz wait is dropped 
     saveState: async (psid, next) => { states.set(String(psid), { ...next }); },
   });
   const plan = await seeded.handleText(USER_PSID, "ⲁⲑⲙⲟϣⲓ");
-  assert.equal(plan, null, "the stale wait evaporates and the word falls through to dictionary search");
-  assert.equal(states.get(USER_PSID).oralQuiz, undefined);
-  const silentAudio = await seeded.handleAudio(USER_PSID, { type: "audio", payload: { url: "https://cdn.test/x.mp4" } });
-  assert.ok(!silentAudio || (silentAudio.texts ?? []).length === 0);
+  assert.match(planTexts(plan), /ابعت رقم ١ أو ٢ أو ٣/, "the re-ask, not a search");
+  assert.equal(states.get(USER_PSID).oralQuiz?.awaiting, "answer", "the wait stays open");
+  const audioHint = await seeded.handleAudio(USER_PSID, { type: "audio", payload: { url: "https://cdn.test/x.mp4" } });
+  assert.match(planTexts(audioHint), /جاوب على السؤال الأول/);
 });
 
 test("/cancel clears the quiz wait with the quiz cancel text", async () => {
@@ -761,8 +760,8 @@ test("stale lesson-view quiz tap (learn|oralquiz) points at الشفوي, never 
   const plan = await parity.handlePick(ADMIN_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
   assert.equal(plan.task, undefined, "no quiz starts from the stale route");
   assert.match(planTexts(plan), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./);
-  const silent = await parity.handlePick(USER_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
-  assert.ok(!silent || (silent.texts ?? []).length === 0);
+  const pointer = await parity.handlePick(USER_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
+  assert.match(planTexts(pointer), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./, "students get the pointer too (open to all, 30 Nov 2026)");
 });
 
 // ---------------------------------------------------------------------------

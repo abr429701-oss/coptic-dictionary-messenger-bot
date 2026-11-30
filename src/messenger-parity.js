@@ -820,8 +820,9 @@ export function formatLiveForward({ name, psid, at, kind, text }) {
 //   na       — inherently Telegram-only: listed explicitly with a reason,
 //              never silently dropped.
 //
-// Counts (see ADMIN_AUDIT / adminAuditCounts()): impl 250, dispatch 12,
-// na 74 = 336 (332 Telegram commands + 4 Messenger extras).
+// Counts (see ADMIN_AUDIT / adminAuditCounts()): impl 249, dispatch 12,
+// na 74 = 335 (332 Telegram commands + 3 Messenger extras — /oralquiz
+// left the admin list when it opened to all students, 30 Nov 2026).
 // ---------------------------------------------------------------------------
 
 export const ADMIN_CATEGORIES = [
@@ -959,7 +960,7 @@ export const ADMIN_DISPATCH_COMMANDS = new Set([
   "search", "random",
 ]);
 
-// The 4 Messenger extras beyond the 332 Telegram commands.
+// The 3 Messenger extras beyond the 332 Telegram commands.
 export const ADMIN_MESSENGER_EXTRAS = [
   { command: "reload", category: "messenger", status: "impl", reason: "تقرير تحديث البيانات (إضافة من منفذ واتساب)" },
   { command: "bans", category: "messenger", status: "impl", reason: "اسم مختصر لـ /banlist" },
@@ -968,10 +969,10 @@ export const ADMIN_MESSENGER_EXTRAS = [
   // is NOT in any category list or menu; it lives here only so it is
   // admin-gated (ADMIN_COMMANDS) and silent for non-admins.
   { command: "resetcode", category: "messenger", status: "impl", reason: "مسح الرقم الكودي المسجّل لإعادة اختبار تدفق الرقم الكودي (أدمن فقط، مخفي)" },
-  // /oralquiz (29 Nov 2026): oral quiz — admin-only trial on Messenger.
-  // It is NOT in any category list or menu; it lives here only so it is
-  // admin-gated (ADMIN_COMMANDS) and silent for non-admins.
-  { command: "oralquiz", category: "messenger", status: "impl", reason: "اختبار الشفوي — تجربة الأدمن فقط (نفس الأمر في تيليجرام)" },
+  // /oralquiz was admin-only here during the trial (29 Nov 2026) so it
+  // was admin-gated (ADMIN_COMMANDS) and silent for non-admins. It
+  // opened to all students 30 Nov 2026, so it left this list — the
+  // case in handleText now runs for everyone.
 ];
 
 // The full audit: one row per command. Status: impl | dispatch | na.
@@ -1456,15 +1457,10 @@ export function createMessengerParity(deps = {}) {
   // a recording turn.
   async function handleAudio(senderId, attachment) {
     const state = await load(senderId);
-    // Oral quiz recording (admin-only trial): a voice while the quiz
-    // awaits a recording — checked before the /record flow, which owns
-    // every other voice. A non-admin's stale quiz wait is dropped
-    // silently (state cleared, then the usual non-admin silence).
+    // Oral quiz recording (open to all students since 30 Nov 2026): a
+    // voice while the quiz awaits a recording — checked before the
+    // /record flow, which owns every other voice.
     if (state.oralQuiz) {
-      if (!isAdmin(senderId)) {
-        await commit(senderId, state, { oralQuiz: undefined });
-        return emptyPlan();
-      }
       if (state.oralQuiz.awaiting !== "record") {
         return textPlan("🎙 جاوب على السؤال الأول — ابعت رقم النطق الصح (١ أو ٢ أو ٣).");
       }
@@ -1648,7 +1644,7 @@ export function createMessengerParity(deps = {}) {
   // picked it from the lesson's choice message (quick reply) or typed
   // its exact label. Resolves the lesson from the open lesson view
   // (lastLessonId), exactly like Telegram. Item taps leave the
-  // cert/get-code/name waits — but NOT the quiz, so the admin can view
+  // cert/get-code/name waits — but NOT the quiz, so a student can view
   // the paper while a quiz wait is open. The exam link goes out
   // directly (no code prompt — the Form itself asks for the code).
   // The oral tap sends the paper photo AND starts the oral quiz in one
@@ -1676,14 +1672,13 @@ export function createMessengerParity(deps = {}) {
       // entry IS the الشفوي tap): the paper photo goes out, then the
       // EXISTING oral quiz starts for this lesson — the first word's
       // single voice rides the plan task, exactly as /oralquiz starts
-      // it. A non-admin gets the photo only: the quiz entry is
-      // admin-only, mirroring startOralQuiz's silence for non-admins.
+      // it. Open to all students since 30 Nov 2026 (was an admin-only
+      // trial): any student tapping الشفوي starts the quiz.
       const photo = {
         texts: [{ text: `🗣 ورقة الشفوي — «${lesson.title}»\n\n${hint}` }],
         voiceUrl: null,
         attachments: [{ type: "image", url: step.url, caption: lesson.title }],
       };
-      if (!isAdmin(senderId)) return withReplies({ ...photo, oralPhotoFirst: true });
       // Tap-time check, FRESH via listQuizLessonsForLesson (a cached
       // list can prove presence, never absence): the lesson must be on
       // the list before the quiz starts. A FRESH list without the
@@ -1738,7 +1733,7 @@ export function createMessengerParity(deps = {}) {
     });
   }
 
-  // -- oral quiz (اختبار الشفوي, admin-only trial, 2026-11-29) --------
+  // -- oral quiz (اختبار الشفوي, open to all students since 30 Nov 2026)
   // Telegram twin (src/oral-quiz.js + the Shafawy grade POST), SINGLE-
   // VOICE design (user order 2026-11-29): the student hears ONE voice
   // per word (the admin speaking "واحد …، اتنين …، تلاتة …" in a single
@@ -1829,7 +1824,6 @@ export function createMessengerParity(deps = {}) {
   }
 
   async function startOralQuiz(senderId, state, lessonId) {
-    if (!isAdmin(senderId)) return emptyPlan();
     const id = String(lessonId ?? ORAL_QUIZ_LESSON_ID);
     const lesson = await fetchQuizLesson(id, quizDataOpts());
     if (!lesson) {
@@ -3899,14 +3893,6 @@ export function createMessengerParity(deps = {}) {
     const isCommand = text.startsWith("/");
     const norm = folded;
 
-    // Stale oral-quiz wait (admin-only trial): a non-admin holding
-    // quiz state drops the wait silently — the state is cleared and
-    // this turn is handled normally (a search, a menu, a command).
-    if (state.oralQuiz && !isAdmin(senderId)) {
-      await commit(senderId, state, { oralQuiz: undefined });
-      state.oralQuiz = undefined;
-    }
-
     // Pending broadcast (admin only): "نعم" confirms, "إلغاء" cancels.
     // Checked before the learn flows, so a confirmation is never
     // swallowed as a cert / exam code.
@@ -4007,7 +3993,7 @@ export function createMessengerParity(deps = {}) {
       if (lessonItemKey) {
         return sendLessonItem(senderId, state, lessonItemKey);
       }
-      // Oral quiz (admin-only trial): a quiz wait owns the turn. The
+      // Oral quiz (open to all students since 30 Nov 2026): a quiz wait owns the turn. The
       // answer is a bare number (1/2/3) — checked here, before the
       // bare-number menu branch below, so it never picks a menu item.
       // A bare audio URL while a recording is awaited is the Botcake
@@ -4298,11 +4284,9 @@ export function createMessengerParity(deps = {}) {
     // Stale quiz entry (29 Nov 2026): the separate "🎙 اختبار الشفوي"
     // quick reply is gone — tapping الشفوي starts the quiz now. A
     // payload sent before the swap still gets a short pointer, never a
-    // crash. Non-admins get the same silence the old route gave them
-    // (the quiz entry is admin-only).
+    // crash.
     m = raw.match(/^learn\|oralquiz:(m_learn_l[12]_\d{2})$/u);
     if (m) {
-      if (!isAdmin(senderId)) return emptyPlan();
       return textPlan("اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي.");
     }
     // Lesson item taps (user order 2026-11-29): the on-demand items of

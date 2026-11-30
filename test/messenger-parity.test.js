@@ -119,10 +119,10 @@ function makeParity(deps = {}) {
 // Audit
 // ---------------------------------------------------------------------------
 
-test("admin audit covers all 332 Telegram commands exactly once, plus 4 Messenger extras", () => {
+test("admin audit covers all 332 Telegram commands exactly once, plus 3 Messenger extras", () => {
   const counts = adminAuditCounts();
-  assert.equal(counts.total, 336);
-  assert.equal(counts.impl, 250);
+  assert.equal(counts.total, 335);
+  assert.equal(counts.impl, 249);
   assert.equal(counts.dispatch, 12);
   assert.equal(counts.na, 74);
   const seen = new Set();
@@ -465,7 +465,7 @@ test("lesson item labels: typed labels do the same as the quick replies; no less
   const oral = await parity.handleText(USER_PSID, "🗣 الشفوي");
   assert.equal(oral.attachments.length, 1, "typed oral label sends the photo");
   assert.equal(oral.attachments[0].type, "image");
-  assert.equal(oral.task, undefined, "a student gets the photo only, no quiz");
+  assert.equal(oral.task?.type, "oralquiz-word", "a student starts the quiz too (open to all, 30 Nov 2026)");
   const exam = await parity.handleText(USER_PSID, "📝 الامتحان الإلكتروني");
   assert.match(exam.texts.map((t) => t.text).join("\n"), /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u);
   const fresh = makeOralQuizParity();
@@ -519,15 +519,13 @@ test("oral tap when the quiz list fetch fails: photo + unavailable text, never '
   assert.doesNotMatch(oral.texts.map((t) => t.text).join("\n"), /لسه مفيهوش كلمات/u, "never claims 'no words' on a failed fetch");
 });
 
-test("oral tap (non-admin): photo only, no quiz", async () => {
+test("oral tap (non-admin): photo + quiz starts (open to all, 30 Nov 2026)", async () => {
   const parity = makeOralQuizParity();
   await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
   const oral = await parity.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
   assert.equal(oral.attachments.length, 1, "the photo still goes out");
   assert.equal(oral.attachments[0].type, "image");
-  assert.equal(oral.task, undefined, "no quiz for a student");
-  const joined = oral.texts.map((t) => t.text).join("\n");
-  assert.doesNotMatch(joined, /اختبار الشفوي/u, "no quiz text at all for a student");
+  assert.equal(oral.task?.type, "oralquiz-word", "the quiz starts for students too");
 });
 
 test("typing the old record label does NOT start attendance", async () => {
@@ -535,23 +533,27 @@ test("typing the old record label does NOT start attendance", async () => {
   // With no lesson open: the label falls through to dictionary search.
   assert.equal(await parity.handleText(ADMIN_PSID, "🎙 سجّل الشفوي"), null);
   assert.equal(await parity.handleText(ADMIN_PSID, "🎙 سجل الشفوي"), null, "shadda-less variant too");
-  // With a lesson open (student: photo only, no quiz wait): still
-  // falls through — and a voice afterwards is NOT an attendance
-  // recording (it reaches the /record flow instead).
+  // With a lesson open (student: the oral tap starts the quiz, so the
+  // label lands on the quiz wait, not attendance): the label gets the
+  // quiz re-ask, and a voice afterwards gets the answer-first hint —
+  // never an attendance recording.
   await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
   await parity.handlePick(USER_PSID, "learn|item:oral:m_learn_l1_03");
-  assert.equal(await parity.handleText(USER_PSID, "🎙 سجّل الشفوي"), null);
+  const label = await parity.handleText(USER_PSID, "🎙 سجّل الشفوي");
+  assert.match(label.texts.map((t) => t.text).join("\n"), /ابعت رقم ١ أو ٢ أو ٣/u, "the quiz re-ask, not attendance");
   const audio = await parity.handleAudio(USER_PSID, { type: "audio", payload: { url: "https://cdn.test/voice.mp4" } });
   assert.doesNotMatch(audio.texts.map((t) => t.text).join("\n"), /تم تسجيل حضورك/u);
+  assert.match(audio.texts.map((t) => t.text).join("\n"), /جاوب على السؤال الأول/u);
 });
 
-test("stale learn|oralquiz payload: pointer text for the admin, silence for a student", async () => {
+test("stale learn|oralquiz payload: pointer text for the admin and the student (open to all, 30 Nov 2026)", async () => {
   const parity = makeOralQuizParity();
   const admin = await parity.handlePick(ADMIN_PSID, "learn|oralquiz:m_learn_l1_03");
   assert.ok(admin);
   assert.equal(admin.task, undefined, "no quiz starts from the stale route");
   assert.match(admin.texts.map((t) => t.text).join("\n"), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
-  assert.deepEqual(await parity.handlePick(USER_PSID, "learn|oralquiz:m_learn_l1_03"), { texts: [], voiceUrl: null });
+  const student = await parity.handlePick(USER_PSID, "learn|oralquiz:m_learn_l1_03");
+  assert.match(student.texts.map((t) => t.text).join("\n"), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
   // A stale record payload no longer matches any route.
   assert.equal(await parity.handlePick(ADMIN_PSID, "learn|item:record:m_learn_l1_03"), null);
 });

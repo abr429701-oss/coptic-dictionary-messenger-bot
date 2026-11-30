@@ -1,5 +1,6 @@
 // Oral quiz (اختبار الشفوي) — Messenger twin of the Telegram flow
-// (~/workspace/final-code-fix/src/oral-quiz.js), admin-only trial.
+// (~/workspace/final-code-fix/src/oral-quiz.js), open to all students
+// since 30 Nov 2026 (was an admin-only trial).
 //
 // SINGLE-VOICE design (user order 2026-11-29, replaces the 3-separate-
 // voices design everywhere): the admin records ONE voice per word,
