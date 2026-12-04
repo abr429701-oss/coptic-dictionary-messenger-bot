@@ -44,6 +44,7 @@ import {
   extractQuizAudioUrl,
 } from "./messenger-parity.js";
 import { createDispatchCommands } from "./dispatch-commands.js";
+import { matchFaq } from "./faq.js";
 import { suggestSimilar, recordById, translationInLanguage } from "./new-features.js";
 import {
   storeCall,
@@ -1437,6 +1438,29 @@ export default {
           }
           const parity = await messengerParity.handleText(senderId, query);
           if (parity) return parity;
+          // FAQ auto-answers (user order 4 Dec 2026): pointer replies
+          // for common questions ("which command/button reaches it").
+          // Runs AFTER parity — commands, open flows (cert/get-code/
+          // exam/coptic-name/quiz), menus and taps are claimed there
+          // and must never be FAQ-matched — and BEFORE the dictionary
+          // search; the first-time name gate already ran above. The
+          // keyboard intent is Telegram-only (Messenger has no Coptic
+          // keyboard button/command — see src/faq.js), so it is
+          // disabled here. A one-word translate request, and a
+          // «معنى كلمة X» request, are the DICTIONARY: search that
+          // word, never an FAQ reply. No match falls through to the
+          // search below, unchanged.
+          const faq = matchFaq(query, { includeKeyboard: false });
+          if (faq) {
+            if (faq.intent === "translateOneWord" || faq.intent === "meaningWord") {
+              if (senderId != null) await recordMessengerSearch(env, senderId, faq.word);
+              return messengerSearchPlan(env, faq.word, senderId);
+            }
+            // faqReply rides the Worker's direct send in the /botcake
+            // handler below (the flow drops server-prepared text) and
+            // is sent normally on the webhook path.
+            return { texts: [{ text: faq.answer }], voiceUrl: null, faqReply: true };
+          }
           // A bare URL is not a dictionary word (a photo arriving via
           // Botcake as its URL is routed to the image path by the
           // /botcake handler; a pasted link here gets silence, never a
@@ -1775,6 +1799,9 @@ export default {
       // and typing "1" for الشفوي on an already-finished lesson shows
       // nothing at all — so the oral-tap plan (oralPhotoFirst) rides
       // the direct send too (photo first, then the caption text).
+      // Same bug, ninth face (4 Dec 2026): FAQ pointer replies are
+      // plain Worker text, so the flow drops them the same way — the
+      // faqReply plan rides the direct send too.
       // Sending the text directly too makes all eight complete. On success the envelope text is cleared so the flow
       // sends nothing (no double); a chunk that fails to send stays in
       // the envelope so the flow tries it as a fallback. Skipped for
@@ -1795,7 +1822,7 @@ export default {
       // (the flow sends the video ~17s later). Deliberately not fixed
       // with a long delay here — holding the Botcake API call open
       // risks its timeout.
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst) && envelope.text && !isFirstEver) {
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply) && envelope.text && !isFirstEver) {
         try {
           // Lesson open (29 Nov 2026, user order: video FIRST, then
           // the choice list — L2: video, then summary, then choices):
