@@ -1507,12 +1507,14 @@ export default {
               const plan = await messengerParity.handleText(senderId, "/learnhere");
               if (plan) return { ...plan, faqReply: true };
             } else if (faq.intent === "download") {
-              // The /links content itself: the full v2 announcement
+              // The /links content itself: the 12-link list ONLY
               // (links for EVERY system: Android, iOS, Windows, Mac
-              // M1, Mac Intel, Linux, website, all three bots) +
-              // poster + share line. sharePlan rides its own
-              // direct-send block, so no faqReply tag here: tagging
-              // it would send the announcement twice.
+              // M1, Mac Intel, Linux, website, all three bots, plus
+              // the iPhone install video and the Coptic2 bot) — no
+              // announcement text, no poster, no closing line.
+              // linksPlan rides its own direct-send block
+              // (linksReply), so no faqReply tag here: tagging it
+              // would send the list twice.
               const plan = await messengerParity.handleText(senderId, "/links");
               if (plan) return plan;
             } else if (faq.intent === "name") {
@@ -1879,8 +1881,10 @@ export default {
       // the direct send too (photo first, then the caption text).
       // Same bug, ninth face (4 Dec 2026): FAQ pointer replies are
       // plain Worker text, so the flow drops them the same way — the
-      // faqReply plan rides the direct send too.
-      // Sending the text directly too makes all eight complete. On success the envelope text is cleared so the flow
+      // faqReply plan rides the direct send too. Same bug, tenth face
+      // (4 Dec 2026): the /links list is plain Worker text too — the
+      // linksReply plan rides the direct send too.
+      // Sending the text directly too makes all ten complete. On success the envelope text is cleared so the flow
       // sends nothing (no double); a chunk that fails to send stays in
       // the envelope so the flow tries it as a fallback. Skipped for
       // first-ever users (the direct send above already delivered their
@@ -1900,7 +1904,7 @@ export default {
       // (the flow sends the video ~17s later). Deliberately not fixed
       // with a long delay here — holding the Botcake API call open
       // risks its timeout.
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply) && envelope.text && !isFirstEver) {
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply || plan?.linksReply) && envelope.text && !isFirstEver) {
         try {
           // Lesson open (29 Nov 2026, user order: video FIRST, then
           // the choice list — L2: video, then summary, then choices):
@@ -2063,8 +2067,8 @@ export default {
           console.error("Botcake get-code photo send failed", error instanceof Error ? error.message : "unknown");
         }
       }
-      // /share (25 Nov 2026): the v2 launch announcement + poster. The
-      // announcement is ~2,900 chars — the envelope only carries three
+      // /share (25 Nov 2026): the v3 launch announcement + poster. The
+      // announcement is 3,677 chars — the envelope only carries three
       // capped chunks, so the flow would truncate it (text3 is capped).
       // Send the image first, then the full text chunks, directly
       // (awaited), like the word-card fix above, and clear the envelope

@@ -1,4 +1,4 @@
-// /share direct send (Dec 2026): the v2 launch announcement (3,371
+// /share direct send (Dec 2026): the v3 launch announcement (3,677
 // chars, in paragraph-boundary chunks) + poster image + closing
 // share-ask line. The Botcake envelope only carries three capped text
 // chunks, so the flow would truncate the announcement — the Worker sends
@@ -109,7 +109,11 @@ test("/share: announcement text first, then poster image, then closing share-ask
   const allDirect = direct.map((d) => d.body.message.text).join("\n");
   assert.match(allDirect, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u, "direct texts carry the announcement opening");
   assert.match(allDirect, /https:\/\/is\.gd\/copticdictionary/u, "direct texts carry the app link");
-  assert.match(allDirect, /Ebram Merzik/u, "direct texts carry the signature");
+  assert.match(allDirect, /https:\/\/www\.facebook\.com\/ebram55/u, "direct texts carry the programmer's Facebook contact (v3)");
+  assert.match(allDirect, /https:\/\/wa\.me\/@Ebram_El_masry/u, "direct texts carry the programmer's WhatsApp contact (v3)");
+  assert.match(allDirect, /https:\/\/telegram\.me\/Abraam55/u, "direct texts carry the programmer's Telegram contact (v3)");
+  assert.match(allDirect, /الكتاب المقدس/u, "direct texts carry the new Bible section (v3)");
+  assert.match(allDirect, /40 ميجابايت/u, "direct texts carry the 40MB offline-audio note (v3)");
   assert.match(allDirect, /نرجو منك نشر ومشاركة البوست السابق/u, "direct texts end with the share-ask line");
   for (const d of direct) {
     assert.ok(d.body.message.text.length <= 2000, "each chunk fits Messenger's 2000-char cap");

@@ -4,6 +4,7 @@
 // fake injected through createMessengerParity(deps).
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   createMessengerParity,
   ADMIN_AUDIT,
@@ -19,6 +20,8 @@ import {
   parityWelcomeText,
   mainMenuText,
   sharePlan,
+  linksPlan,
+  LINKS_TEXT,
   splitShareText,
   SHARE_TEXT,
   SHARE_POSTER_URL,
@@ -671,7 +674,7 @@ test("command displays: Arabic lines sit right (RLM), English/command lines sit 
 });
 
 // ---------------------------------------------------------------------------
-// /share — v2 launch announcement + poster (full text, chunked)
+// /share — v3 launch announcement + poster (full text, chunked)
 // ---------------------------------------------------------------------------
 
 test("/share plan: full announcement in paragraph-boundary chunks + poster image, closing line last; listed in menu, /start and /help", () => {
@@ -679,10 +682,20 @@ test("/share plan: full announcement in paragraph-boundary chunks + poster image
   assert.equal(plan.shareReply, true, "the /botcake handler direct-sends this plan");
   assert.deepEqual(plan.attachments, [{ type: "image", url: SHARE_POSTER_URL }]);
   assert.match(SHARE_POSTER_URL, /r2\.dev\/poster-v10\.jpg/u, "poster is the R2 upload");
-  // Full announcement (3,371 chars) cannot fit one bubble (Meta's cap
+  // Full announcement (3,677 chars) cannot fit one bubble (Meta's cap
   // is 2000 — proven live 25 Nov 2026), so it goes out in chunks split
   // at paragraph boundaries; joining them returns the verbatim text.
   const chunks = splitShareText(SHARE_TEXT);
+  assert.deepEqual(plan.texts.map((t) => t.text), [...chunks, SHARE_CLOSING_TEXT], "announcement chunks, then the closing line");
+  assert.equal(chunks.length, 2, "the v3 announcement splits into exactly two chunks");
+  assert.ok(chunks[0].endsWith("والتراث القبطي."), "chunk 1 ends at the daily-notifications paragraph boundary");
+  assert.ok(chunks[1].startsWith("ولكي تعمل هذه الميزة لديكم،"), "chunk 2 starts with the notifications opt-in paragraph");
+  // Verbatim against the user's canonical file (v3, 3,677 chars):
+  // the in-code text must match it byte-for-byte, trailing newline
+  // included, and the chunks must rejoin to that same content.
+  const canonicalV3 = readFileSync(new URL("../../share-announcement-v3-full.txt", import.meta.url), "utf-8");
+  assert.equal(SHARE_TEXT, canonicalV3, "SHARE_TEXT is the canonical v3 file verbatim");
+  assert.equal(chunks.join("\n\n"), canonicalV3, "chunks rejoin to the canonical v3 file verbatim");
   assert.deepEqual(plan.texts.map((t) => t.text), [...chunks, SHARE_CLOSING_TEXT], "announcement chunks, then the closing line");
   assert.ok(chunks.length >= 2, "the full announcement needs more than one bubble");
   for (const chunk of chunks) {
@@ -691,7 +704,7 @@ test("/share plan: full announcement in paragraph-boundary chunks + poster image
   }
   assert.equal(chunks.join("\n\n"), SHARE_TEXT, "chunks rejoin to the verbatim announcement, nothing lost or added");
   assert.ok(SHARE_TEXT.length > 2000, "the full announcement stays over the cap (Telegram/WhatsApp keep it whole)");
-  // New v2 text markers (verbatim from the user's file): tanwin spelling,
+  // Text markers carried over from v2 (verbatim from the user's file): tanwin spelling,
   // the full platform list, and the signature.
   assert.match(SHARE_TEXT, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u);
   assert.match(SHARE_TEXT, /تطورًا/u);
@@ -704,6 +717,15 @@ test("/share plan: full announcement in paragraph-boundary chunks + poster image
   assert.match(SHARE_TEXT, /https:\/\/wa\.me\/message\/WSYPILDL7WV7C1/u);
   assert.match(SHARE_TEXT, /https:\/\/m\.me\/Copticdictionary/u);
   assert.match(SHARE_TEXT, /Ebram Merzik/u);
+  // New v3 markers (verbatim from the user's file): the programmer's
+  // contact paragraph, the 40MB offline-audio note, the Bible section
+  // and the single-words-only disclaimer.
+  assert.match(SHARE_TEXT, /40 ميجابايت/u);
+  assert.match(SHARE_TEXT, /الكتاب المقدس/u);
+  assert.match(SHARE_TEXT, /تنويه مهم/u);
+  assert.match(SHARE_TEXT, /https:\/\/www\.facebook\.com\/ebram55/u);
+  assert.match(SHARE_TEXT, /https:\/\/wa\.me\/@Ebram_El_masry/u);
+  assert.match(SHARE_TEXT, /https:\/\/telegram\.me\/Abraam55/u);
   assert.equal(SHARE_CLOSING_TEXT, "نرجو منك نشر ومشاركة البوست السابق في صفحتك وجروباتك ولكل احبائك ليستفيد الجميع من هذا العمل الضخم ❤️❤️😍", "closing line byte-identical");
   const menu = mainMenuText();
   assert.match(menu, /7\. 📣 مشاركة الإعلان — إعلان إطلاق النسخة الثانية/u, "/share is menu item 7");
@@ -713,20 +735,43 @@ test("/share plan: full announcement in paragraph-boundary chunks + poster image
   assert.ok(help.split("\n").some((l) => l === "\u200E/share — مشاركة إعلان النسخة الثانية"), "/help lists /share");
 });
 
-// /links runs the SAME flow as /share (Dec 2026): the full announcement
-// chunks + poster + closing line — no separate short links text anymore.
-test("/links runs the same /share flow: full announcement chunks + poster + closing; menu item relabelled", async () => {
+// /links is the LINKS LIST only (user correction 4 Dec 2026) — NOT
+// the announcement: his 5 links verbatim, then the 7 remaining links
+// from the v3 announcement in the announcement's order. No announcement
+// text, no poster, no closing line. /share keeps the full announcement.
+test("/links returns the 12-link list only: verbatim, no announcement, no poster, no closing; menu item relabelled", async () => {
   const parity = makeParity();
   const plan = await parity.handleText(USER_PSID, "/links");
-  assert.deepEqual(plan, sharePlan(), "/links returns exactly the /share plan");
-  assert.equal(plan.shareReply, true, "/links rides the Worker's direct send, like /share");
+  assert.deepEqual(plan, linksPlan(), "/links returns exactly the links plan");
+  assert.equal(plan.linksReply, true, "/links rides the Worker's direct send, like the FAQ replies");
+  assert.equal(plan.attachments, undefined, "no poster on /links");
+  // The list verbatim: header + his 5 links in his order + the 7
+  // remaining announcement links in the announcement's order.
+  assert.equal(LINKS_TEXT, `🔗 روابط القاموس القبطي Ⲭⲏⲙⲓ
+📲 التطبيق (أندرويد): https://is.gd/copticdictionary
+🌐 الموقع الإلكتروني: https://copticdictionry.neocities.org/
+📱 تيليجرام: https://t.me/Coptic_Dictionary_bot
+💬 ماسنجر: https://m.me/Copticdictionary
+🟢 واتساب: https://wa.me/message/WSYPILDL7WV7C1
+2️⃣ تطبيق الآيفون (iOS): https://copticdictionry.neocities.org/iphone
+🎬 فيديو شرح تثبيت تطبيق الآيفون: https://is.gd/khmi_iphone_vid
+3️⃣ تطبيق الويندوز (Windows): https://is.gd/khmi_windows
+4️⃣ تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها): https://is.gd/khmi_mac_m1
+5️⃣ تطبيق الماك بمعالجات Intel: https://is.gd/khmi_mac_intel
+6️⃣ تطبيق لينكس (Linux): https://is.gd/khmi_linux
+📚 بوت تعلم اللغات القديمة: https://t.me/Coptic2_bot`, "the 12-link list verbatim");
+  assert.equal((LINKS_TEXT.match(/https:\/\/\S+/gu) ?? []).length, 12, "exactly 12 links");
+  assert.ok(!LINKS_TEXT.includes("إطلاق النسخة الثانية"), "no announcement text in /links");
+  assert.ok(!LINKS_TEXT.includes("Ebram Merzik"), "no announcement signature in /links");
+  assert.ok(!LINKS_TEXT.includes(SHARE_CLOSING_TEXT), "no closing share-ask line in /links");
+  assert.ok([...LINKS_TEXT].length < 2000, "the list fits one Messenger bubble");
   const menu = mainMenuText();
-  assert.match(menu, /6\. 📢 إعلان النسخة الثانية — إعلان إطلاق النسخة الثانية/u, "/links is menu item 6 with the new label");
+  assert.match(menu, /6\. 🔗 روابط القاموس — روابط القاموس القبطي Ⲭⲏⲙⲓ/u, "/links is menu item 6 with the links label");
   assert.match(menu, /7\. 📣 مشاركة الإعلان — إعلان إطلاق النسخة الثانية/u, "/share stays item 7");
   const welcome = parityWelcomeText();
-  assert.ok(welcome.split("\n").some((l) => l === "\u200E/links — إعلان النسخة الثانية"), "/start lists /links with the new label");
+  assert.ok(welcome.split("\n").some((l) => l === "\u200E/links — روابط القاموس"), "/start lists /links with the links label");
   const help = parityHelpText();
-  assert.ok(help.split("\n").some((l) => l === "\u200E/links — إعلان النسخة الثانية"), "/help lists /links with the new label");
+  assert.ok(help.split("\n").some((l) => l === "\u200E/links — روابط القاموس"), "/help lists /links with the links label");
 });
 
 // ---------------------------------------------------------------------------

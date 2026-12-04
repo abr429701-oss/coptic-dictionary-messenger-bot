@@ -497,7 +497,7 @@ export function mainMenuText() {
     "3. 🎓 الشهادة — الحصول على شهادة مستوى",
     "4. 🔑 الرقم الكودي — الحصول على الرقم الكودي",
     "5. ❓ مساعدة — عرض الأوامر",
-    "6. 📢 إعلان النسخة الثانية — إعلان إطلاق النسخة الثانية",
+    "6. 🔗 روابط القاموس — روابط القاموس القبطي Ⲭⲏⲙⲓ",
     "7. 📣 مشاركة الإعلان — إعلان إطلاق النسخة الثانية",
     "8. ✍️ اكتب اسمك بالقبطية",
   ].join("\n"));
@@ -509,7 +509,7 @@ export const MAIN_MENU_ITEMS = [
   { type: "certmenu", label: "🎓 الشهادة", payload: "learn|certmenu" },
   { type: "getcode", label: "🔑 الرقم الكودي", payload: "learn|getcode" },
   { type: "help", label: "❓ مساعدة", payload: "learn|help" },
-  { type: "links", label: "📢 إعلان النسخة الثانية", payload: "learn|links" },
+  { type: "links", label: "🔗 روابط القاموس", payload: "learn|links" },
   { type: "share", label: "📣 مشاركة الإعلان", payload: "learn|share" },
   { type: "copticname", label: "✍️ اكتب اسمك بالقبطية", payload: "learn|copticname" },
 ];
@@ -521,7 +521,7 @@ export function parityWelcomeText() {
     "الأوامر:",
     "/learn — تعلم اللغة القبطية من بوت منفصل",
     "/learnhere — تعلم اللغة القبطية هنا",
-    "/links — إعلان النسخة الثانية",
+    "/links — روابط القاموس",
     "/share — مشاركة إعلان النسخة الثانية",
     "/copticname — اكتب اسمك بالحروف القبطية",
     "/cert — الحصول على الشهادة",
@@ -541,7 +541,7 @@ export function parityHelpText() {
     "/cert — الشهادة",
     "القائمة:",
     "/learnhere — تعلم اللغة القبطية هنا",
-    "/links — إعلان النسخة الثانية",
+    "/links — روابط القاموس",
     "/share — مشاركة إعلان النسخة الثانية",
     "/copticname — اكتب اسمك بالحروف القبطية",
     "/start — بدء الاستخدام",
@@ -552,7 +552,7 @@ export function parityHelpText() {
 
 
 // /share — إعلان إطلاق النسخة الثانية (نص طويل + صورة البوستر).
-// النص حرفيًا كما كتبه المستخدم (ملف الإعلان الكامل، 3,371 حرف)؛
+// النص حرفيًا كما كتبه المستخدم (ملف الإعلان الكامل، 3,677 حرف)؛
 // الصورة مرفوعة على R2.
 export const SHARE_POSTER_URL = "https://pub-e39b5be260724e0ea1bbf6a7db089987.r2.dev/poster-v10.jpg";
 export const SHARE_TEXT = `إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق Ⲭⲏⲙⲓ | Coptic Dictionary 😍🎉
@@ -643,6 +643,8 @@ https://t.me/Coptic2_bot
 
 ندعوكم لمشاركة هذا العمل مع جميع أحبائكم وأصدقائكم والمهتمين باللغة القبطية والتراث المصري القديم، للمساهمة في نشر المعرفة وإيصال هذا المشروع إلى أكبر عدد ممكن من المهتمين، حتى تعم الفائدة. 😍❤️
 
+وإذا تعذر عليك تحميل نسخة القاموس للاندرويد أو لديك أي استفسار، يمكنك التواصل مع مبرمج القاموس من خلا الفيسبوك: https://www.facebook.com/ebram55 أو من خلال الواتساب:  https://wa.me/@Ebram_El_masry أو من خلال التيليجرام: https://telegram.me/Abraam55 وسيتم ارسال لك نسخة ملف الـ APK جاهزة للتثبيت المباشر😍 
+
 ━━━━━━━━━━━━━━━━━━
 
 Ebram Merzik
@@ -690,7 +692,7 @@ export const SHARE_CLOSING_TEXT = "نرجو منك نشر ومشاركة الب�
 // then the image, then the closing line) — the envelope only carries
 // three capped chunks, so the flow would truncate the announcement.
 // The LAST text is the closing line, sent after the image. The
-// announcement is the FULL text (3,371 chars) split at paragraph
+// announcement is the FULL text (3,677 chars) split at paragraph
 // boundaries into <=1900-char chunks — no condensed version.
 export function sharePlan() {
   return {
@@ -698,6 +700,39 @@ export function sharePlan() {
     texts: [...splitShareText(SHARE_TEXT), SHARE_CLOSING_TEXT].map((text) => ({ text })),
     voiceUrl: null,
     attachments: [{ type: "image", url: SHARE_POSTER_URL }],
+  };
+}
+
+// /links — the links list ONLY (user correction 4 Dec 2026): the
+// complete download/platform/bot links, no announcement text, no
+// poster, no closing line. His 5 links verbatim, in his order, then
+// the 7 remaining links from the v3 announcement in the announcement's
+// order, in the same «emoji Label: URL» style with the announcement's
+// labels. All 12 URLs verbatim from the announcement file.
+export const LINKS_TEXT = `🔗 روابط القاموس القبطي Ⲭⲏⲙⲓ
+📲 التطبيق (أندرويد): https://is.gd/copticdictionary
+🌐 الموقع الإلكتروني: https://copticdictionry.neocities.org/
+📱 تيليجرام: https://t.me/Coptic_Dictionary_bot
+💬 ماسنجر: https://m.me/Copticdictionary
+🟢 واتساب: https://wa.me/message/WSYPILDL7WV7C1
+2️⃣ تطبيق الآيفون (iOS): https://copticdictionry.neocities.org/iphone
+🎬 فيديو شرح تثبيت تطبيق الآيفون: https://is.gd/khmi_iphone_vid
+3️⃣ تطبيق الويندوز (Windows): https://is.gd/khmi_windows
+4️⃣ تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها): https://is.gd/khmi_mac_m1
+5️⃣ تطبيق الماك بمعالجات Intel: https://is.gd/khmi_mac_intel
+6️⃣ تطبيق لينكس (Linux): https://is.gd/khmi_linux
+📚 بوت تعلم اللغات القديمة: https://t.me/Coptic2_bot`;
+
+// /links rides the Worker's direct send (linksReply), like the FAQ
+// replies: the Botcake flow drops server-prepared text, and the
+// envelope's three 300-char slots carry the 707-char list whole
+// (verified: planToBotcakeEnvelope splits it into 279/271/163 chars
+// that rejoin verbatim). No poster, no closing line — links only.
+export function linksPlan() {
+  return {
+    linksReply: true,
+    texts: [{ text: LINKS_TEXT }],
+    voiceUrl: null,
   };
 }
 
@@ -2565,7 +2600,7 @@ export function createMessengerParity(deps = {}) {
       if (item.type === "certmenu") return certLevelPickerPlan(senderId, state);
       if (item.type === "getcode") return beginGetCodeFlow(senderId, state);
       if (item.type === "help") return textPlan(parityHelpText());
-      if (item.type === "links") return sharePlan();
+      if (item.type === "links") return linksPlan();
       if (item.type === "share") return sharePlan();
       if (item.type === "copticname") return beginCopticNameFlow(senderId, state);
       return textPlan("⚠️ اختيار غير معروف.");
@@ -4120,7 +4155,7 @@ export function createMessengerParity(deps = {}) {
           await commit(senderId, state, { ...clearFlows });
           return mainMenuPlan(senderId, state);
         case "links":
-          return sharePlan();
+          return linksPlan();
         case "share":
           return sharePlan();
         case "copticname": {
@@ -4325,7 +4360,7 @@ export function createMessengerParity(deps = {}) {
       return textPlan("🔍 أرسل الكلمة التي تريد البحث عنها.");
     }
     if (raw === "learn|help") return textPlan(parityHelpText());
-    if (raw === "learn|links") return sharePlan();
+    if (raw === "learn|links") return linksPlan();
     if (raw === "learn|share") return sharePlan();
     return null;
   }

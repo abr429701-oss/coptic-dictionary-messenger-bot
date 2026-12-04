@@ -1026,7 +1026,7 @@ test("round-3 negatives: no admin contact, no other-language lessons, typos stay
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
 import { copticNameReply } from "../src/coptic-name.js";
-import { SHARE_POSTER_URL, SHARE_CLOSING_TEXT, SHARE_TEXT } from "../src/messenger-parity.js";
+import { SHARE_CLOSING_TEXT, LINKS_TEXT } from "../src/messenger-parity.js";
 
 const BOTCAKE_SECRET = "test-botcake-secret";
 const PAGE_TOKEN = "test-page-token";
@@ -1255,49 +1255,60 @@ test("e2e /botcake: bot-info question opens the MAIN MENU itself, then 3 opens t
 
 test("download content covers every system (user order 4 Dec 2026)", () => {
   for (const [label, needle] of [
-    ["Android", "تطبيق الأندرويد (Android)"],
+    ["Android", "التطبيق (أندرويد)"],
     ["iOS", "تطبيق الآيفون (iOS)"],
+    ["iPhone video", "فيديو شرح تثبيت تطبيق الآيفون"],
     ["Windows", "تطبيق الويندوز (Windows)"],
     ["Mac M1", "تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها)"],
     ["Mac Intel", "تطبيق الماك بمعالجات Intel"],
     ["Linux", "تطبيق لينكس (Linux)"],
     ["website", "الموقع الإلكتروني"],
+    ["Telegram bot", "تيليجرام"],
+    ["Messenger bot", "ماسنجر"],
+    ["WhatsApp bot", "واتساب"],
+    ["Coptic2 bot", "بوت تعلم اللغات القديمة"],
   ]) {
-    assert.ok(SHARE_TEXT.includes(needle), `the /links content links ${label}`);
+    assert.ok(LINKS_TEXT.includes(needle), `the /links list links ${label}`);
   }
 });
 
-test("e2e /botcake: download question sends the /links content itself (all systems + poster + share line)", async () => {
+test("e2e /botcake: download question sends the /links list itself (all 12 links, no poster, no share line)", async () => {
   const kv = namedKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "عايز انزل التطبيق" }, kv, calls);
   assert.equal(envelope.text, "", "envelope text cleared after direct send");
   assert.equal(envelope.has_text, "no");
   const direct = directTextSends(calls);
-  const joined = direct.map((c) => c.body.message.text).join("\n\n");
-  assert.match(joined, /إطلاق النسخة الثانية/u, "the v2 announcement itself");
+  const joined = direct.map((c) => c.body.message.text).join("\n");
+  assert.equal(joined, LINKS_TEXT, "the direct reply is the verbatim links list");
   for (const needle of [
     "is.gd/copticdictionary",
+    "neocities.org/",
+    "t.me/Coptic_Dictionary_bot",
+    "m.me/Copticdictionary",
+    "wa.me/message/WSYPILDL7WV7C1",
     "neocities.org/iphone",
+    "is.gd/khmi_iphone_vid",
     "is.gd/khmi_windows",
     "is.gd/khmi_mac_m1",
     "is.gd/khmi_mac_intel",
     "is.gd/khmi_linux",
+    "t.me/Coptic2_bot",
   ]) {
     assert.ok(joined.includes(needle), `the direct reply links ${needle}`);
   }
-  assert.ok(joined.includes(SHARE_CLOSING_TEXT), "the share closing line rides along");
+  assert.ok(!joined.includes("إطلاق النسخة الثانية"), "no announcement text on a download question");
+  assert.ok(!joined.includes(SHARE_CLOSING_TEXT), "no share closing line on a download question");
   assert.ok(!joined.includes("اكتب الأمر"), "no pointer text anywhere");
   const images = directAttachmentSends(calls);
-  assert.equal(images.length, 1, "exactly one poster image send");
-  assert.equal(images[0].body.message.attachment.payload.url, SHARE_POSTER_URL, "the v2 poster");
+  assert.equal(images.length, 0, "no poster image on a download question");
 });
 
 test("e2e /botcake: slash rule — slash commands act, bare names are dictionary searches", async () => {
   // Slash commands act through the parity layer.
   const slashCases = [
     ["/start", /الأوامر:/u, "welcome text"],
-    ["/links", /إطلاق النسخة الثانية/u, "share content"],
+    ["/links", /روابط القاموس القبطي/u, "links list"],
     ["/getcode", /📱 اكتب رقم موبايلك:/u, "phone prompt"],
     ["/learnhere", /📖 القاموس القبطي — القائمة/u, "main menu"],
     ["/copticname", /✍️ اكتب اسمك بالعربي أو بالإنجليزي:/u, "ask-name prompt"],

@@ -1,4 +1,5 @@
-// /links runs the same /share flow (Dec 2026), word share links, and
+// /links is the 12-link list only (user correction 4 Dec 2026),
+// /share is the v3 announcement + poster; word share links, and
 // word_<id> deep links — POST /botcake round-trips (the live Botcake
 // path), plus the /menu wiring for /links. No live network: the Send
 // API (typing indicator) is stubbed, the DO store is the same in-memory
@@ -7,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
-import { SHARE_TEXT, SHARE_CLOSING_TEXT, SHARE_POSTER_URL, splitShareText } from "../src/messenger-parity.js";
+import { SHARE_CLOSING_TEXT, LINKS_TEXT } from "../src/messenger-parity.js";
 import records from "../data/dictionary.json" with { type: "json" };
 
 const BOTCAKE_SECRET = "test-botcake-secret";
@@ -108,45 +109,70 @@ async function postBotcakeRecorded(body, envOverride) {
   }
 }
 
-// The /links + /share flow, asserted on the recorded direct sends:
-// announcement chunks first, then the poster image, then the closing
-// line — and the envelope cleared so the flow sends nothing.
-function assertShareFlow({ envelope, calls }) {
+// The /links flow, asserted on the recorded direct sends: the
+// 12-link list in envelope chunks (the Worker direct-sends them via
+// linksReply), no poster, no closing line — and the envelope cleared
+// so the flow sends nothing.
+function assertLinksFlow({ envelope, calls }) {
   assert.equal(envelope.text, "", "envelope text cleared after direct send");
   assert.equal(envelope.image_url, "", "envelope image cleared after direct send");
   const texts = calls.filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string");
   const images = calls.filter((c) => c.url === MESSENGER_SEND_URL && c.body?.message?.attachment?.type === "image");
-  assert.deepEqual(texts.map((t) => t.body.message.text), [...splitShareText(SHARE_TEXT), SHARE_CLOSING_TEXT], "announcement chunks, then the closing line");
-  assert.equal(images.length, 1, "exactly one direct image send");
-  assert.equal(images[0].body.message.attachment.payload.url, SHARE_POSTER_URL, "image is the R2 poster v10");
-  const firstImageAt = calls.indexOf(images[0]);
-  const firstTextAt = calls.indexOf(texts[0]);
-  const closingAt = calls.indexOf(texts[texts.length - 1]);
-  assert.ok(firstTextAt < firstImageAt, "announcement text sent before the image");
-  assert.ok(firstImageAt < closingAt, "image sent before the closing line");
+  assert.equal(texts.map((t) => t.body.message.text).join("\n"), LINKS_TEXT, "direct texts rejoin to the verbatim links list");
+  assert.equal(images.length, 0, "no poster image on /links");
+  assert.ok(!texts.some((t) => t.body.message.text.includes("إطلاق النسخة الثانية")), "no announcement text on /links");
+  assert.ok(!texts.some((t) => t.body.message.text.includes(SHARE_CLOSING_TEXT)), "no closing share-ask line on /links");
+  const last = texts[texts.length - 1].body.message;
+  assert.equal(last.quick_replies?.length, 5, "five fixed nav buttons on the last chunk");
+  assert.deepEqual(last.quick_replies.map((q) => q.title), ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"]);
+  for (const t of texts.slice(0, -1)) {
+    assert.equal(t.body.message.quick_replies, undefined, "earlier chunks carry no quick replies");
+  }
 }
 
-test("/links runs the /share flow: full announcement chunks + poster + closing, envelope cleared", async () => {
-  const result = await postBotcakeRecorded({ psid: SENDER_ID, text: "/links" }, botcakeEnv());
-  assertShareFlow(result);
+test("/links sends the 12-link list only: all 12 links, no announcement, no poster, no closing, envelope cleared", async () => {
+  // Registered user, like the /share direct-send test: the linksReply
+  // direct-send block skips first-ever users (their text rides the
+  // first-ever direct send instead, and the envelope stays set).
+  // registeredBotcakeEnv carries no page token, so the Send API calls
+  // would fail and the envelope would stay set — add the token here
+  // (the word-card tests rely on the token-less env as-is).
+  const result = await postBotcakeRecorded({ psid: SENDER_ID, text: "/links" }, { ...registeredBotcakeEnv(), MESSENGER_PAGE_TOKEN: "test-page-token" });
+  assertLinksFlow(result);
   const allDirect = result.calls
     .filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string")
     .map((c) => c.body.message.text).join("\n");
-  assert.match(allDirect, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u, "direct texts carry the announcement opening");
-  assert.match(allDirect, /https:\/\/is\.gd\/copticdictionary/u, "direct texts carry the app link");
-  assert.match(allDirect, /Ebram Merzik/u, "direct texts carry the signature");
-  assert.match(allDirect, /نرجو منك نشر ومشاركة البوست السابق/u, "direct texts end with the share-ask line");
+  assert.match(allDirect, /🔗 روابط القاموس القبطي Ⲭⲏⲙⲓ/u, "direct texts carry the links header");
+  for (const url of [
+    "https://is.gd/copticdictionary",
+    "https://copticdictionry.neocities.org/",
+    "https://t.me/Coptic_Dictionary_bot",
+    "https://m.me/Copticdictionary",
+    "https://wa.me/message/WSYPILDL7WV7C1",
+    "https://copticdictionry.neocities.org/iphone",
+    "https://is.gd/khmi_iphone_vid",
+    "https://is.gd/khmi_windows",
+    "https://is.gd/khmi_mac_m1",
+    "https://is.gd/khmi_mac_intel",
+    "https://is.gd/khmi_linux",
+    "https://t.me/Coptic2_bot",
+  ]) {
+    assert.ok(allDirect.includes(url), `direct texts carry ${url}`);
+  }
+  assert.ok(!allDirect.includes("Ebram Merzik"), "no announcement signature on /links");
 });
 
-test("/menu lists إعلان النسخة الثانية, and picking it (number 6 or payload) runs the /share flow", async () => {
-  const envOverride = botcakeEnv();
+test("/menu lists روابط القاموس, and picking it (number 6 or payload) runs the /links flow", async () => {
+  // Same token note as the /links test above: the links flow's direct
+  // sends need a page token to land (and clear the envelope).
+  const envOverride = { ...registeredBotcakeEnv(), MESSENGER_PAGE_TOKEN: "test-page-token" };
   const menu = await postBotcake({ psid: SENDER_ID, text: "/menu" }, envOverride);
-  assert.ok(envelopeText(menu).includes("6. 📢 إعلان النسخة الثانية"), "menu lists the announcement item");
+  assert.ok(envelopeText(menu).includes("6. 🔗 روابط القاموس"), "menu lists the links item");
   assert.ok(!envelopeText(menu).includes("شارك الكلمة"), "menu carries no share line");
   const byNumber = await postBotcakeRecorded({ psid: SENDER_ID, text: "6" }, envOverride);
-  assertShareFlow(byNumber);
+  assertLinksFlow(byNumber);
   const byPayload = await postBotcakeRecorded({ psid: SENDER_ID, text: "", payload: "learn|links" }, envOverride);
-  assertShareFlow(byPayload);
+  assertLinksFlow(byPayload);
 });
 
 test("a word card carries the share line with its m.me ref link", async () => {

@@ -251,13 +251,14 @@ test("botcake: a word deep link WITHOUT a message id does not react", async () =
 
 test("botcake: /links with a message id does not react (not a word card)", async () => {
   const kv = fakeKv();
+  seedNamedUser(kv);
   const calls = [];
   const { envelope } = await postBotcake({ psid: SENDER_ID, text: "/links", message_id: MID }, kv, calls);
-  // /links runs the /share flow now: the announcement arrives via direct
-  // send and the envelope is cleared — the point here is only that no
-  // reaction fires for a non-word-card reply.
-  assert.equal(envelope.text, "", "envelope text cleared for the share flow");
-  assert.ok(directText(calls).includes("https://is.gd/copticdictionary"), "the announcement came back via direct send");
+  // /links sends the links list now: it arrives via direct send
+  // (linksReply) and the envelope is cleared — the point here is only
+  // that no reaction fires for a non-word-card reply.
+  assert.equal(envelope.text, "", "envelope text cleared for the links flow");
+  assert.ok(directText(calls).includes("https://is.gd/copticdictionary"), "the links list came back via direct send");
   assert.ok(!calls.some((c) => c.url.includes("/reactions")), "no reactions call for /links");
 });
 
