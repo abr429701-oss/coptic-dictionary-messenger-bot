@@ -1,27 +1,39 @@
-// FAQ auto-answers (user order 4 Dec 2026): pointer replies for common
-// questions, in the user's approved wording (applied as-is). Matching is
-// semantic: spelling mistakes (missing hamza etc.) and paraphrases hit.
-// The exam-gating question has NO answer by order and must never match.
+// FAQ direct entry (user order 4 Dec 2026, refined the same day):
+// the matcher DETECTS the intent, the caller ENTERS the flow — never a
+// pointer ("اكتب الأمر ..."). Matching is semantic: spelling mistakes
+// (missing hamza etc.) and paraphrases hit. The exam-gating question
+// has NO answer by order and must never match.
+// SLASH RULE (user order 4 Dec 2026): a command counts ONLY with its
+// slash — bare "start" / "links" / "getcode" / "learnhere" /
+// "copticname" are dictionary words and match nothing here.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchFaq, faqAnswerFor, translateContentWordCount, FAQ_ANSWERS, normalizeFaqText } from "../src/faq.js";
+import { matchFaq, faqAnswerFor, translateContentWordCount, FAQ_ANSWERS, FAQ_INTENTS, normalizeFaqText, extractFaqName, faqTokens } from "../src/faq.js";
 
-const A1 = "للحصول على الرقم الكودي اكتب الأمر /getcode واتبع الخطوات";
-const A2 = "اكتب الأمر /learnhere واختار المستوى الأول — 17 درس، والتاني 10 دروس";
-const A3 = "اكتب الأمر /start وهتلاقي كل اللي البوت بيعمله";
-const A4 = "اكتب الأمر /links وهتلاقي روابط التحميل لكل الأجهزة";
-const A5 = "اكتب الأمر /learnhere واختار الشهادة واكتب الرقم الكودي";
-const A7 = "اكتب الأمر /copticname واكتب الاسم";
+// The pointer answers (A1–A7) are GONE: the caller enters the flow
+// directly, so there is no pointer text to assert. Only A8 survives —
+// a phrase translation is unavailable, and that IS the direct reply.
 const A8 = "الخاصية دي غير متاحة";
 
-test("answers are the user's approved wording, verbatim", () => {
-  assert.equal(FAQ_ANSWERS.getcode, A1);
-  assert.equal(FAQ_ANSWERS.learning, A2);
-  assert.equal(FAQ_ANSWERS.botinfo, A3);
-  assert.equal(FAQ_ANSWERS.download, A4);
-  assert.equal(FAQ_ANSWERS.certificate, A5);
-  assert.equal(FAQ_ANSWERS.name, A7);
+test("direct entry: no pointer answers remain — only the unavailable-feature reply", () => {
   assert.equal(FAQ_ANSWERS.translatePhrase, A8);
+  for (const [intent, answer] of Object.entries(FAQ_ANSWERS)) {
+    assert.ok(!answer.includes("اكتب الأمر"), `${intent}: no pointer text`);
+    assert.ok(!answer.includes("اضغط"), `${intent}: no اضغط`);
+  }
+  assert.deepEqual(
+    [...FAQ_INTENTS].sort(),
+    ["botinfo", "certificate", "download", "getcode", "learning", "name", "translatePhrase"].sort(),
+  );
+  // The matcher returns an intent to ENTER, never an answer to send —
+  // except translatePhrase, whose answer IS the direct reply.
+  assert.equal(matchFaq("عايز اتعلم قبطي")?.answer, undefined);
+  assert.equal(matchFaq("عايز الشهادة")?.answer, undefined);
+  assert.equal(matchFaq("عايز الكود")?.answer, undefined);
+  assert.equal(matchFaq("انت مين")?.answer, undefined);
+  assert.equal(matchFaq("عايز انزل التطبيق")?.answer, undefined);
+  assert.equal(matchFaq("محتاج اسم مينا")?.answer, undefined);
+  assert.equal(matchFaq("ترجم الجملة دي")?.answer, A8);
 });
 
 test("normalization: hamza/alef variants, teh marbuta, diacritics, punctuation", () => {
@@ -54,7 +66,6 @@ test("A1 get-code: question phrasings, fuzzy hamza, get code", () => {
     "عايز رقمي الكودي",
     "عايز استلم الكود",
   ]) {
-    assert.equal(faqAnswerFor(text), A1, text);
     assert.equal(matchFaq(text)?.intent, "getcode", text);
   }
 });
@@ -76,7 +87,6 @@ test("A2 learning: learn / lessons / levels / pronunciation rules", () => {
     "نفسي اتعلم قبطي",
     "عايز الدروس",
   ]) {
-    assert.equal(faqAnswerFor(text), A2, text);
     assert.equal(matchFaq(text)?.intent, "learning", text);
   }
 });
@@ -97,7 +107,6 @@ test("A3 bot info: bot or person, what can it do, its name", () => {
     "ممكن تعمل ايه",
     "وظيفتك ايه",
   ]) {
-    assert.equal(faqAnswerFor(text), A3, text);
     assert.equal(matchFaq(text)?.intent, "botinfo", text);
   }
 });
@@ -114,7 +123,6 @@ test("A4 download: install the app/program", () => {
     "البرنامج مش راضي ينزل",
     "عايز لينك التحميل",
   ]) {
-    assert.equal(faqAnswerFor(text), A4, text);
     assert.equal(matchFaq(text)?.intent, "download", text);
   }
 });
@@ -131,7 +139,6 @@ test("A5 certificate: شهادة + action context", () => {
     "خلصت وعايز الشهادة",
     "عايز شهادة المستوى الاول",
   ]) {
-    assert.equal(faqAnswerFor(text), A5, text);
     assert.equal(matchFaq(text)?.intent, "certificate", text);
   }
 });
@@ -169,7 +176,6 @@ test("A7 name writing: name + بالقبطي, with or without اكتب", () => {
     "اسمي بالقبطي ايه",
     "ترجم اسمي",
   ]) {
-    assert.equal(faqAnswerFor(text), A7, text);
     assert.equal(matchFaq(text)?.intent, "name", text);
   }
 });
@@ -317,10 +323,6 @@ test("normalization (Latin): diacritics folded, accents optional", () => {
   assert.equal(normalizeFaqText("straße"), "strasse");
   assert.equal(normalizeFaqText("je suis débutant"), "je suis debutant");
   // Accented and unaccented forms match the same intent.
-  assert.equal(faqAnswerFor("comment télécharger l'application"), A4);
-  assert.equal(faqAnswerFor("comment telecharger l'application"), A4);
-  assert.equal(faqAnswerFor("où est mon code"), A1);
-  assert.equal(faqAnswerFor("ou est mon code"), A1);
 });
 
 test("A1 get-code (EN/DE/FR)", () => {
@@ -347,7 +349,6 @@ test("A1 get-code (EN/DE/FR)", () => {
     "mon code est faux",
     "c'est quoi le code",
   ]) {
-    assert.equal(faqAnswerFor(text), A1, text);
     assert.equal(matchFaq(text)?.intent, "getcode", text);
   }
 });
@@ -377,14 +378,12 @@ test("A2 learning (EN/DE/FR): learn / start / lessons / levels / pronunciation",
     "je suis débutant",
     "je veux suivre des cours de copte",
   ]) {
-    assert.equal(faqAnswerFor(text), A2, text);
     assert.equal(matchFaq(text)?.intent, "learning", text);
   }
   // «what does learn mean» behaves like Arabic «يعني ايه تعلم»:
   // the learning intent, not a meaning lookup.
   for (const text of ["what does learn mean", "was bedeutet lernen", "que signifie apprendre", "يعني ايه تعلم"]) {
     assert.equal(matchFaq(text)?.intent, "learning", text);
-    assert.equal(faqAnswerFor(text), A2, text);
   }
 });
 
@@ -408,7 +407,6 @@ test("A3 bot info (EN/DE/FR)", () => {
     "qui es-tu",
     "comment tu t'appelles",
   ]) {
-    assert.equal(faqAnswerFor(text), A3, text);
     assert.equal(matchFaq(text)?.intent, "botinfo", text);
   }
 });
@@ -427,7 +425,6 @@ test("A4 download (EN/DE/FR)", () => {
     "je n'arrive pas à télécharger l'application",
     "le lien de téléchargement",
   ]) {
-    assert.equal(faqAnswerFor(text), A4, text);
     assert.equal(matchFaq(text)?.intent, "download", text);
   }
 });
@@ -445,7 +442,6 @@ test("A5 certificate (EN/DE/FR)", () => {
     "je veux le certificat",
     "quand est-ce que je reçois le certificat",
   ]) {
-    assert.equal(faqAnswerFor(text), A5, text);
     assert.equal(matchFaq(text)?.intent, "certificate", text);
   }
 });
@@ -464,7 +460,6 @@ test("A7 name writing (EN/DE/FR): name + Coptic, with or without a write verb", 
     "übersetze meinen Namen",
     "traduis mon nom",
   ]) {
-    assert.equal(faqAnswerFor(text), A7, text);
     assert.equal(matchFaq(text)?.intent, "name", text);
   }
 });
@@ -490,7 +485,6 @@ test("A7 name-need: want/need + a name, Arabic and EN/DE/FR (live example «مح
     "j'ai besoin du nom Mina",
     "je veux le nom de Mina",
   ]) {
-    assert.equal(faqAnswerFor(text), A7, text);
     assert.equal(matchFaq(text)?.intent, "name", text);
   }
 });
@@ -498,7 +492,6 @@ test("A7 name-need: want/need + a name, Arabic and EN/DE/FR (live example «مح
 test("A7 name-need guardrail: a thing's name is NOT a person", () => {
   // «عايز اسم الدرس» is a lesson question, never the name intent.
   assert.notEqual(matchFaq("عايز اسم الدرس")?.intent, "name");
-  assert.notEqual(faqAnswerFor("عايز اسم الدرس"), A7);
   for (const text of ["اسم الكتاب ايه", "اسم التطبيق ايه", "عايز اسم الكتاب"]) {
     assert.equal(matchFaq(text), null, text);
   }
@@ -509,7 +502,6 @@ test("A7 name-need guardrail: a thing's name is NOT a person", () => {
     "je veux le nom de la leçon",
   ]) {
     assert.notEqual(matchFaq(text)?.intent, "name", text);
-    assert.notEqual(faqAnswerFor(text), A7, text);
   }
 });
 
@@ -598,112 +590,166 @@ test("no match: bare single words in EN/DE/FR fall through to dictionary search"
 // Arabic; «اضغط» appears in NO answer.
 // ---------------------------------------------------------------------------
 
-test("no «اضغط» in any FAQ answer: type the command, then choose", () => {
+test("no «اضغط» and no «اكتب الأمر» in any FAQ answer", () => {
   for (const answer of Object.values(FAQ_ANSWERS)) {
     assert.ok(!answer.includes("اضغط"), answer);
+    assert.ok(!answer.includes("اكتب الأمر"), answer);
   }
-  assert.equal(FAQ_ANSWERS.certificate, A5);
+  assert.equal(FAQ_ANSWERS.translatePhrase, A8);
 });
 
 test("typos and sloppy typing: repeated letters collapse, one-letter slips in key words", () => {
-  for (const [text, intent, answer] of [
-    ["الكوود مش شغال", "getcode", A1],
-    ["اتعلمم قبطي", "learning", A2],
-    ["عايز اتعلمم", "learning", A2],
-    ["تعللم قبطي", "learning", A2],
-    ["الشهااده بتطلع امتى", "certificate", A5],
-    ["my cdoe is wrong", "getcode", A1],
-    ["i want to leran coptic", "learning", A2],
-    ["how do i get the certifcate", "certificate", A5],
-    ["dowload the app", "download", A4],
-    ["how do i dowload the app", "download", A4],
+  for (const [text, intent] of [
+    ["الكوود مش شغال", "getcode"],
+    ["اتعلمم قبطي", "learning"],
+    ["عايز اتعلمم", "learning"],
+    ["تعللم قبطي", "learning"],
+    ["الشهااده بتطلع امتى", "certificate"],
+    ["my cdoe is wrong", "getcode"],
+    ["i want to leran coptic", "learning"],
+    ["how do i get the certifcate", "certificate"],
+    ["dowload the app", "download"],
+    ["how do i dowload the app", "download"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
   // Missing spaces: the intent words survive inside a fused token.
-  for (const [text, intent, answer] of [
-    ["عايزاتعلم", "learning", A2],
-    ["عايزالكود", "getcode", A1],
-    ["عايزالشهاده", "certificate", A5],
-    ["عايزتحميل التطبيق", "download", A4],
-    ["عايزاسمي", "name", A7],
+  for (const [text, intent] of [
+    ["عايزاتعلم", "learning"],
+    ["عايزالكود", "getcode"],
+    ["عايزالشهاده", "certificate"],
+    ["عايزتحميل التطبيق", "download"],
+    ["عايزاسمي", "name"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
   // A fused thing-name is still not a person.
   assert.notEqual(matchFaq("عايزاسمالدرس")?.intent, "name");
-  assert.notEqual(faqAnswerFor("عايزاسمالدرس"), A7);
 });
 
 test("other Arabic dialects: Levantine / Gulf / Maghrebi want-how-where words", () => {
-  for (const [text, intent, answer] of [
-    ["بدي أتعلم", "learning", A2],
-    ["بدي الكود", "getcode", A1],
-    ["بدي اسمي", "name", A7],
-    ["أريد الكود", "getcode", A1],
-    ["وين الكود", "getcode", A1],
-    ["وين الشهاده", "certificate", A5],
-    ["كيفاش نتعلم", "learning", A2],
-    ["بغيت نتعلم", "learning", A2],
-    ["بغيت نتعلم قبطي", "learning", A2],
-    ["شلون أتعلم", "learning", A2],
-    ["شنو الكود", "getcode", A1],
-    ["كيف اتعلم اللغه القبطيه", "learning", A2],
-    ["اريد اسمي", "name", A7],
-    ["ابغي اسمي", "name", A7],
+  for (const [text, intent] of [
+    ["بدي أتعلم", "learning"],
+    ["بدي الكود", "getcode"],
+    ["بدي اسمي", "name"],
+    ["أريد الكود", "getcode"],
+    ["وين الكود", "getcode"],
+    ["وين الشهاده", "certificate"],
+    ["كيفاش نتعلم", "learning"],
+    ["بغيت نتعلم", "learning"],
+    ["بغيت نتعلم قبطي", "learning"],
+    ["شلون أتعلم", "learning"],
+    ["شنو الكود", "getcode"],
+    ["كيف اتعلم اللغه القبطيه", "learning"],
+    ["اريد اسمي", "name"],
+    ["ابغي اسمي", "name"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
 test("code-switching: Arabic intent words + an English keyword still match", () => {
-  for (const [text, intent, answer] of [
-    ["عايز اتعلم Coptic", "learning", A2],
-    ["I want اتعلم قبطي", "learning", A2],
-    ["الكود code", "getcode", A1],
-    ["عايز code", "getcode", A1],
-    ["فين ال download", "download", A4],
-    ["عايز ال download", "download", A4],
-    ["عايز ال certificate", "certificate", A5],
-    ["عايز my name in Coptic", "name", A7],
+  for (const [text, intent] of [
+    ["عايز اتعلم Coptic", "learning"],
+    ["I want اتعلم قبطي", "learning"],
+    ["الكود code", "getcode"],
+    ["عايز code", "getcode"],
+    ["فين ال download", "download"],
+    ["عايز ال download", "download"],
+    ["عايز ال certificate", "certificate"],
+    ["عايز my name in Coptic", "name"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
-test("bare command names without the slash point to the command", () => {
-  for (const [text, intent, answer] of [
-    ["learnhere", "learning", A2],
-    ["getcode", "getcode", A1],
-    ["copticname", "name", A7],
-    ["links", "download", A4],
-    ["start", "botinfo", A3],
-  ]) {
-    assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
+test("slash rule (user order 4 Dec 2026): a command counts ONLY with its slash — bare names are dictionary words", () => {
+  // Bare command names (no slash) match NOTHING — they fall through
+  // to dictionary search ("start" is a dictionary word). This
+  // overrides the earlier deep-anticipation bare-command feature.
+  for (const text of ["learnhere", "getcode", "copticname", "links", "start"]) {
+    assert.equal(matchFaq(text), null, text);
+    assert.equal(faqAnswerFor(text), null, text);
   }
-  // The same names inside a longer message still point there.
-  assert.equal(matchFaq("use learnhere")?.intent, "learning");
-  assert.equal(matchFaq("send me the links")?.intent, "download");
-  // But «how do I start» in a longer message is a learning question.
+  // The same names inside a longer message are still just words.
+  for (const text of ["use learnhere", "send me the links"]) {
+    assert.equal(matchFaq(text), null, text);
+  }
+  // Commands themselves never reach the matcher (parity handles them).
+  for (const text of ["/learnhere", "/getcode", "/copticname", "/links", "/start"]) {
+    assert.equal(matchFaq(text), null, text);
+  }
+  // Natural language never needed a slash — unaffected.
   assert.equal(matchFaq("how do I start")?.intent, "learning");
+  assert.equal(matchFaq("get code")?.intent, "getcode");
+  assert.equal(matchFaq("download link")?.intent, "download");
+  assert.equal(matchFaq("write my name in Coptic")?.intent, "name");
+  assert.equal(matchFaq("عايز الكود")?.intent, "getcode");
+  assert.equal(matchFaq("عايز الشهادة")?.intent, "certificate");
+});
+
+test("name extraction: the name rides with the intent, or null when none is given", () => {
+  for (const [text, name] of [
+    ["محتاج اسم مينا", "مينا"],
+    ["عايز اسم جرجس", "جرجس"],
+    ["محتاج اسم مينا ضروري", "مينا"],
+    ["عايز اسم مينا جرجس", "مينا جرجس"],
+    ["I need the name Mina", "Mina"],
+    ["I want the name George", "George"],
+    ["ich brauche den Namen Mina", "Mina"],
+    ["ich brauche den Namen Georg", "Georg"],
+    ["je veux le nom de Mina", "Mina"],
+    ["j'ai besoin du nom Mina", "Mina"],
+  ]) {
+    const hit = matchFaq(text);
+    assert.equal(hit?.intent, "name", text);
+    assert.equal(hit?.name, name, text);
+  }
+  // No name in the message: the caller uses the registered name, or
+  // asks directly — the matcher reports null, never a guess.
+  for (const text of [
+    "عايز اسمي",
+    "محتاج اسمي",
+    "هات اسمي",
+    "عايز اسمي بالقبطي",
+    "اسمي بالقبطي ايه",
+    "عايز اكتب اسم امي بالحروف القبطية",
+    "ابعتلي اسمي بالقبطي",
+    "write my name in Coptic",
+    "my name in Coptic",
+    "I want my name",
+    "ich möchte meinen Namen",
+    "mein Name auf Koptisch",
+    "je veux mon nom",
+    "mon nom en copte",
+    "ترجم اسمي",
+    "translate my name",
+    "عايزاسمي",
+    "copticname",
+  ]) {
+    const hit = matchFaq(text);
+    if (text === "copticname") {
+      assert.equal(hit, null, text);
+    } else {
+      assert.equal(hit?.intent, "name", text);
+      assert.equal(hit?.name, undefined, text);
+    }
+  }
+  // extractFaqName directly: a thing's name is never a person.
+  assert.equal(extractFaqName(faqTokens("عايز اسم الدرس")), null);
+  assert.equal(extractFaqName(faqTokens("I want the name of the lesson")), null);
 });
 
 test("single intent-word + question mark is a question, not a lookup", () => {
-  for (const [text, intent, answer] of [
-    ["الكود؟", "getcode", A1],
-    ["الشهادة؟", "certificate", A5],
-    ["الدروس؟", "learning", A2],
-    ["التطبيق؟", "download", A4],
-    ["code?", "getcode", A1],
-    ["الدرس؟", "learning", A2],
+  for (const [text, intent] of [
+    ["الكود؟", "getcode"],
+    ["الشهادة؟", "certificate"],
+    ["الدروس؟", "learning"],
+    ["التطبيق؟", "download"],
+    ["code?", "getcode"],
+    ["الدرس؟", "learning"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
   // Not every «word + ؟» matches: a dictionary word stays a lookup,
   // and the keyboard stays OFF on Messenger.
@@ -713,51 +759,49 @@ test("single intent-word + question mark is a question, not a lookup", () => {
 });
 
 test("vague / indirect: lost, new, confused → learning or bot-info", () => {
-  for (const [text, intent, answer] of [
-    ["مش عارف أبدأ منين", "learning", A2],
-    ["أنا جديد ومش عارف أعمل إيه", "botinfo", A3],
-    ["ممكن تساعدني", "botinfo", A3],
-    ["أنا تايه", "botinfo", A3],
-    ["مش فاهم حاجة", "botinfo", A3],
-    ["انا جديد", "botinfo", A3],
-    ["عندي سؤال", "botinfo", A3],
-    ["البوت مش بيرد", "botinfo", A3],
-    ["I'm new here", "botinfo", A3],
-    ["I'm lost", "botinfo", A3],
-    ["I don't understand", "botinfo", A3],
-    ["can you help me", "botinfo", A3],
-    ["ich bin neu", "botinfo", A3],
-    ["ich verstehe nicht", "botinfo", A3],
-    ["je ne comprends pas", "botinfo", A3],
-    ["je suis perdu", "botinfo", A3],
-    ["je suis nouveau", "botinfo", A3],
-    ["I have a question", "botinfo", A3],
+  for (const [text, intent] of [
+    ["مش عارف أبدأ منين", "learning"],
+    ["أنا جديد ومش عارف أعمل إيه", "botinfo"],
+    ["ممكن تساعدني", "botinfo"],
+    ["أنا تايه", "botinfo"],
+    ["مش فاهم حاجة", "botinfo"],
+    ["انا جديد", "botinfo"],
+    ["عندي سؤال", "botinfo"],
+    ["البوت مش بيرد", "botinfo"],
+    ["I'm new here", "botinfo"],
+    ["I'm lost", "botinfo"],
+    ["I don't understand", "botinfo"],
+    ["can you help me", "botinfo"],
+    ["ich bin neu", "botinfo"],
+    ["ich verstehe nicht", "botinfo"],
+    ["je ne comprends pas", "botinfo"],
+    ["je suis perdu", "botinfo"],
+    ["je suis nouveau", "botinfo"],
+    ["I have a question", "botinfo"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
 test("statements as facts: complaints in disguise match the intent", () => {
-  for (const [text, intent, answer] of [
-    ["الكود مش راضي يطلع", "getcode", A1],
-    ["الشهادة لسه مطلعتش", "certificate", A5],
-    ["التطبيق مش بينزل عندي", "download", A4],
-    ["مش لاقي الدروس", "learning", A2],
-    ["فين شهادتي", "certificate", A5],
-    ["الشهاده ضاعت", "certificate", A5],
-    ["التطبيق مش شغال", "download", A4],
-    ["عايز احدث التطبيق", "download", A4],
-    ["فين الاصدار الجديد", "download", A4],
-    ["ايه هو التطبيق", "download", A4],
-    ["my code still hasn't arrived", "getcode", A1],
-    ["the certificate hasn't arrived yet", "certificate", A5],
-    ["is the app free", "download", A4],
-    ["الكود اتمسح", "getcode", A1],
-    ["مفيش كود", "getcode", A1],
+  for (const [text, intent] of [
+    ["الكود مش راضي يطلع", "getcode"],
+    ["الشهادة لسه مطلعتش", "certificate"],
+    ["التطبيق مش بينزل عندي", "download"],
+    ["مش لاقي الدروس", "learning"],
+    ["فين شهادتي", "certificate"],
+    ["الشهاده ضاعت", "certificate"],
+    ["التطبيق مش شغال", "download"],
+    ["عايز احدث التطبيق", "download"],
+    ["فين الاصدار الجديد", "download"],
+    ["ايه هو التطبيق", "download"],
+    ["my code still hasn't arrived", "getcode"],
+    ["the certificate hasn't arrived yet", "certificate"],
+    ["is the app free", "download"],
+    ["الكود اتمسح", "getcode"],
+    ["مفيش كود", "getcode"],
   ]) {
     assert.equal(matchFaq(text)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
@@ -773,7 +817,6 @@ test("level-specific questions reach learning", () => {
     "فين البدايه",
   ]) {
     assert.equal(matchFaq(text)?.intent, "learning", text);
-    assert.equal(faqAnswerFor(text), A2, text);
   }
 });
 
@@ -794,13 +837,19 @@ test("round-3 negatives: no admin contact, no other-language lessons, typos stay
 });
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // End-to-end wiring through POST /botcake (same harness as
-// test/botcake-word-card-direct.test.js): the FAQ plan must ride the
-// Worker's direct send (the flow drops server-prepared text) with the
-// envelope cleared, exactly like the word-card / name / get-code fixes.
+// test/botcake-word-card-direct.test.js): the FAQ direct-entry plans
+// must ride the Worker's direct send (the flow drops server-prepared
+// text) with the envelope cleared, exactly like the word-card / name /
+// get-code fixes — and each entry must land in the REAL flow, so a
+// follow-up bare number keeps working (level choice -> level menu,
+// cert picker -> code prompt, main menu -> its items).
 // ---------------------------------------------------------------------------
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
+import { copticNameReply } from "../src/coptic-name.js";
+import { SHARE_POSTER_URL, SHARE_CLOSING_TEXT, SHARE_TEXT } from "../src/messenger-parity.js";
 
 const BOTCAKE_SECRET = "test-botcake-secret";
 const PAGE_TOKEN = "test-page-token";
@@ -861,33 +910,204 @@ function directTextSends(calls) {
   return calls.filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string");
 }
 
-test("e2e /botcake: FAQ answer sent directly, envelope cleared (no double)", async () => {
+function directAttachmentSends(calls) {
+  return calls.filter((c) => c.url === MESSENGER_SEND_URL && c.body?.message?.attachment);
+}
+
+function allTexts(envelope, calls) {
+  return [envelope.text, envelope.text2, envelope.text3, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
+}
+
+function namedKv() {
   const kv = fakeKv();
   kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
+  return kv;
+}
+
+test("e2e /botcake: learning question opens the level choice directly, then 1 opens level 1", async () => {
+  const kv = namedKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "عايز اتعلم قبطي" }, kv, calls);
   assert.equal(envelope.text, "", "envelope text cleared after direct send");
   assert.equal(envelope.has_text, "no");
   const direct = directTextSends(calls);
-  assert.equal(direct.length, 1, "exactly one direct text send for the FAQ reply");
-  assert.equal(direct[0].body.message.text, A2, "the direct send is the approved A2 wording");
+  assert.equal(direct.length, 1, "exactly one direct text send for the level choice");
+  assert.match(direct[0].body.message.text, /🎓 التعلم — اختر المستوى:/u, "the level choice itself, not a pointer");
+  assert.match(direct[0].body.message.text, /1\. المستوى الأول/u);
+  assert.ok(!direct[0].body.message.text.includes("اكتب الأمر"), "no pointer text anywhere");
+  assert.equal(direct[0].body.message.quick_replies?.length, 2, "both levels as quick replies");
+  // Follow-up: bare 1 picks level 1 from the live menu (flow-entry state).
+  const calls2 = [];
+  const { envelope: env2 } = await postBotcake({ psid: PSID, text: "1" }, kv, calls2);
+  assert.match(allTexts(env2, calls2), /المستوى الأول — اختر:/u, "1 opens level 1's lessons");
 });
 
-test("e2e /botcake: English FAQ answer sent directly, envelope cleared (no double)", async () => {
-  const kv = fakeKv();
-  kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
+test("e2e /botcake: get-code question starts the flow at the phone step", async () => {
+  const kv = namedKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "how do I get the code" }, kv, calls);
   assert.equal(envelope.text, "", "envelope text cleared after direct send");
   assert.equal(envelope.has_text, "no");
   const direct = directTextSends(calls);
-  assert.equal(direct.length, 1, "exactly one direct text send for the FAQ reply");
-  assert.equal(direct[0].body.message.text, A1, "the direct send is the approved A1 wording, still in Arabic");
+  assert.equal(direct.length, 1, "exactly one direct text send for the phone prompt");
+  assert.equal(direct[0].body.message.text, "📱 اكتب رقم موبايلك:", "the phone step itself, not a pointer");
+});
+
+test("e2e /botcake: certificate question opens the level picker directly, then 1 asks for the code", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "عايز الشهادة" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send for the level picker");
+  assert.match(direct[0].body.message.text, /🎓 اختر مستوى الشهادة:/u, "the level picker itself, not a pointer");
+  assert.match(direct[0].body.message.text, /1\. المستوى الأول/u);
+  assert.match(direct[0].body.message.text, /2\. المستوى الثاني/u);
+  assert.ok(!direct[0].body.message.text.includes("اكتب الأمر"), "no pointer text anywhere");
+  // Follow-up: bare 1 enters level 1's existing cert flow (ask for the code).
+  const calls2 = [];
+  const { envelope: env2 } = await postBotcake({ psid: PSID, text: "1" }, kv, calls2);
+  assert.match(allTexts(env2, calls2), /أدخل الرقم الكودي\./u, "1 asks for the certificate code");
+});
+
+test("e2e /botcake: name question with a name answers in Coptic directly", async () => {
+  const kv = namedKv();
+  for (const text of ["محتاج اسم مينا", "I need the name Mina"]) {
+    const calls = [];
+    const { envelope } = await postBotcake({ psid: PSID, text }, kv, calls);
+    assert.equal(envelope.text, "", "envelope text cleared after direct send");
+    assert.equal(envelope.has_text, "no");
+    const direct = directTextSends(calls);
+    assert.equal(direct.length, 1, "exactly one direct text send for the name");
+    assert.equal(direct[0].body.message.text, "كتابة اسمك بالقبطية: Ⲙⲏⲛⲁ", "Mina in Coptic, directly");
+  }
+});
+
+test("e2e /botcake: name question without a name uses the registered name", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "عايز اسمي" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send for the name");
+  assert.equal(direct[0].body.message.text, copticNameReply("Tester"), "the registered name in Coptic");
+});
+
+test("e2e /botcake: name question without a name and no registered name asks directly", async () => {
+  const kv = fakeKv();
+  kv.store.set(`user:msgr:${PSID}`, {});
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "عايز اسمي" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send for the prompt");
+  assert.equal(direct[0].body.message.text, "✍️ اكتب اسمك بالعربي أو بالإنجليزي:", "a direct prompt, never a pointer");
+});
+
+test("e2e /botcake: bot-info question opens the MAIN MENU itself, then 3 opens the cert picker", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "انت مين" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  // The menu text is 392 chars and the envelope caps chunks at 300,
+  // so it rides as two direct sends; the quick replies ride the last.
+  assert.equal(direct.length, 2, "the menu text split into two direct sends at the 300-char chunk cap");
+  const menuText = direct.map((c) => c.body.message.text).join("\n");
+  assert.match(menuText, /📖 القاموس القبطي — القائمة/u, "the main menu itself, not a capabilities text");
+  assert.match(menuText, /1\. 🔍 بحث/u);
+  assert.match(menuText, /3\. 🎓 الشهادة/u);
+  assert.ok(!menuText.includes("اكتب الأمر"), "no pointer text anywhere");
+  assert.equal(direct[direct.length - 1].body.message.quick_replies?.length, 8, "all eight menu items as quick replies");
+  // Follow-up: bare 3 picks الشهادة from the live main menu.
+  const calls2 = [];
+  const { envelope: env2 } = await postBotcake({ psid: PSID, text: "3" }, kv, calls2);
+  assert.match(allTexts(env2, calls2), /🎓 اختر مستوى الشهادة:/u, "3 opens the certificate level picker");
+});
+
+test("download content covers every system (user order 4 Dec 2026)", () => {
+  for (const [label, needle] of [
+    ["Android", "تطبيق الأندرويد (Android)"],
+    ["iOS", "تطبيق الآيفون (iOS)"],
+    ["Windows", "تطبيق الويندوز (Windows)"],
+    ["Mac M1", "تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها)"],
+    ["Mac Intel", "تطبيق الماك بمعالجات Intel"],
+    ["Linux", "تطبيق لينكس (Linux)"],
+    ["website", "الموقع الإلكتروني"],
+  ]) {
+    assert.ok(SHARE_TEXT.includes(needle), `the /links content links ${label}`);
+  }
+});
+
+test("e2e /botcake: download question sends the /links content itself (all systems + poster + share line)", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "عايز انزل التطبيق" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  const joined = direct.map((c) => c.body.message.text).join("\n\n");
+  assert.match(joined, /إطلاق النسخة الثانية/u, "the v2 announcement itself");
+  for (const needle of [
+    "is.gd/copticdictionary",
+    "neocities.org/iphone",
+    "is.gd/khmi_windows",
+    "is.gd/khmi_mac_m1",
+    "is.gd/khmi_mac_intel",
+    "is.gd/khmi_linux",
+  ]) {
+    assert.ok(joined.includes(needle), `the direct reply links ${needle}`);
+  }
+  assert.ok(joined.includes(SHARE_CLOSING_TEXT), "the share closing line rides along");
+  assert.ok(!joined.includes("اكتب الأمر"), "no pointer text anywhere");
+  const images = directAttachmentSends(calls);
+  assert.equal(images.length, 1, "exactly one poster image send");
+  assert.equal(images[0].body.message.attachment.payload.url, SHARE_POSTER_URL, "the v2 poster");
+});
+
+test("e2e /botcake: slash rule — slash commands act, bare names are dictionary searches", async () => {
+  // Slash commands act through the parity layer.
+  const slashCases = [
+    ["/start", /الأوامر:/u, "welcome text"],
+    ["/links", /إطلاق النسخة الثانية/u, "share content"],
+    ["/getcode", /📱 اكتب رقم موبايلك:/u, "phone prompt"],
+    ["/learnhere", /📖 القاموس القبطي — القائمة/u, "main menu"],
+    ["/copticname", /✍️ اكتب اسمك بالعربي أو بالإنجليزي:/u, "ask-name prompt"],
+  ];
+  for (const [text, pattern, label] of slashCases) {
+    const kv = namedKv();
+    const calls = [];
+    const { envelope } = await postBotcake({ psid: PSID, text }, kv, calls);
+    assert.match(allTexts(envelope, calls), pattern, `${text} acts (${label})`);
+  }
+  // Bare names (no slash) are dictionary words: none of the flow
+  // entries may fire.
+  const flowMarkers = [
+    "📖 القاموس القبطي — القائمة",
+    "📱 اكتب رقم موبايلك:",
+    "🎓 التعلم — اختر المستوى:",
+    "🎓 اختر مستوى الشهادة:",
+    "كتابة اسمك بالقبطية:",
+    "✍️ اكتب اسمك بالعربي أو بالإنجليزي:",
+    "إطلاق النسخة الثانية",
+  ];
+  for (const text of ["start", "links", "getcode", "learnhere", "copticname"]) {
+    const kv = namedKv();
+    const calls = [];
+    const { envelope } = await postBotcake({ psid: PSID, text }, kv, calls);
+    const combined = allTexts(envelope, calls);
+    for (const marker of flowMarkers) {
+      assert.ok(!combined.includes(marker), `bare ${text} must not trigger: ${marker}`);
+    }
+  }
 });
 
 test("e2e /botcake: keyboard question gets NO FAQ answer on Messenger", async () => {
-  const kv = fakeKv();
-  kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
+  const kv = namedKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "عايز كيبورد قبطي" }, kv, calls);
   const allText = [envelope.text, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
@@ -895,8 +1115,7 @@ test("e2e /botcake: keyboard question gets NO FAQ answer on Messenger", async ()
 });
 
 test("e2e /botcake: translate one word searches the word (no FAQ reply)", async () => {
-  const kv = fakeKv();
-  kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
+  const kv = namedKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "ترجم مال" }, kv, calls);
   const allText = [envelope.text, envelope.text2, envelope.text3, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
@@ -905,13 +1124,20 @@ test("e2e /botcake: translate one word searches the word (no FAQ reply)", async 
 });
 
 test("e2e /botcake: exam-gating question gets no FAQ answer", async () => {
-  const kv = fakeKv();
-  kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
+  const kv = namedKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "انا دخلت اول امتحان مش راضي ادخل الامتحان الثاني" }, kv, calls);
   const allText = [envelope.text, envelope.text2, envelope.text3, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
-  for (const answer of [A1, A2, A3, A4, A5, A7, A8]) {
-    assert.ok(!allText.includes(answer), `exam-gating must not receive: ${answer}`);
+  for (const marker of [
+    "🎓 اختر مستوى الشهادة:",
+    "📱 اكتب رقم موبايلك:",
+    "🎓 التعلم — اختر المستوى:",
+    "كتابة اسمك بالقبطية:",
+    "إطلاق النسخة الثانية",
+    "📖 القاموس القبطي — القائمة",
+    A8,
+  ]) {
+    assert.ok(!allText.includes(marker), `exam-gating must not receive: ${marker}`);
   }
 });
 
@@ -921,5 +1147,5 @@ test("e2e /botcake: first-time name gate runs BEFORE the FAQ match", async () =>
   const { envelope } = await postBotcake({ psid: PSID, text: "عايز اتعلم قبطي" }, kv, calls);
   const allText = [envelope.text, envelope.text2, envelope.text3, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
   assert.match(allText, /يبدو أنك تستخدم البوت لأول مرة/u, "a brand-new user gets the name prompt first");
-  assert.ok(!allText.includes(A2), "the FAQ answer must not fire before the name gate");
+  assert.ok(!allText.includes("🎓 التعلم — اختر المستوى:"), "the FAQ entry must not fire before the name gate");
 });

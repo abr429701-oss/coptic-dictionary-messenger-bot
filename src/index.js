@@ -45,6 +45,7 @@ import {
 } from "./messenger-parity.js";
 import { createDispatchCommands } from "./dispatch-commands.js";
 import { matchFaq } from "./faq.js";
+import { copticNameReply } from "./coptic-name.js";
 import { suggestSimilar, recordById, translationInLanguage } from "./new-features.js";
 import {
   storeCall,
@@ -1438,8 +1439,9 @@ export default {
           }
           const parity = await messengerParity.handleText(senderId, query);
           if (parity) return parity;
-          // FAQ auto-answers (user order 4 Dec 2026): pointer replies
-          // for common questions ("which command/button reaches it").
+          // FAQ direct entry (user order 4 Dec 2026, refined the same
+          // day): the student asks about a thing, the bot takes them
+          // DIRECTLY into it — never a pointer ("اكتب الأمر ...").
           // Runs AFTER parity — commands, open flows (cert/get-code/
           // exam/coptic-name/quiz), menus and taps are claimed there
           // and must never be FAQ-matched — and BEFORE the dictionary
@@ -1451,16 +1453,86 @@ export default {
           // «معنى كلمة X» request, are the DICTIONARY: search that
           // word, never an FAQ reply. No match falls through to the
           // search below, unchanged.
+          //
+          // SLASH RULE (user order 4 Dec 2026): bare "start" /
+          // "links" / "getcode" / "learnhere" / "copticname" never
+          // match — they are dictionary words (see src/faq.js).
           const faq = matchFaq(query);
           if (faq) {
             if (faq.intent === "translateOneWord" || faq.intent === "meaningWord") {
               if (senderId != null) await recordMessengerSearch(env, senderId, faq.word);
               return messengerSearchPlan(env, faq.word, senderId);
             }
-            // faqReply rides the Worker's direct send in the /botcake
-            // handler below (the flow drops server-prepared text) and
-            // is sent normally on the webhook path.
-            return { texts: [{ text: faq.answer }], voiceUrl: null, faqReply: true };
+            if (faq.intent === "translatePhrase") {
+              // Already a direct answer ("الخاصية دي غير متاحة").
+              return { texts: [{ text: faq.answer }], voiceUrl: null, faqReply: true };
+            }
+            // DIRECT ENTRY: enter the flow, reusing the parity flow
+            // code — never a pointer. The plan rides the Worker's
+            // direct send (faqReply) in the /botcake handler below
+            // (the flow drops server-prepared text). A null plan falls
+            // through to the dictionary search below.
+            if (faq.intent === "certificate") {
+              // The cert level picker itself (1 = المستوى الأول، 2 =
+              // المستوى الثاني); the bare 1/2 reply then enters that
+              // level's existing cert flow (ask for the code).
+              const plan = await messengerParity.handleText(senderId, "/cert");
+              if (plan) return { ...plan, faqReply: true };
+            } else if (faq.intent === "learning") {
+              // The level choice itself; the bare 1/2 reply opens
+              // that level's lessons (existing level-menu behavior).
+              const plan = await messengerParity.handleText(senderId, "/learn");
+              if (plan) return { ...plan, faqReply: true };
+            } else if (faq.intent === "getcode") {
+              // The get-code flow at the phone step (registry hit
+              // greets with the code at once, exactly as /getcode).
+              const plan = await messengerParity.handleText(senderId, "/getcode");
+              if (plan) {
+                // getCodePhotoReply has its own direct-send block
+                // (text + example photo); tagging it faqReply too
+                // would send the text twice.
+                if (plan.getCodePhotoReply) return plan;
+                return { ...plan, faqReply: true };
+              }
+            } else if (faq.intent === "botinfo") {
+              // The MAIN MENU itself (user order 4 Dec 2026): the
+              // numbered القائمة الرئيسية (/learnhere's mainMenuPlan,
+              // with its menuList so a bare 1–8 reply picks an item)
+              // — not a text describing the bot's capabilities.
+              const plan = await messengerParity.handleText(senderId, "/learnhere");
+              if (plan) return { ...plan, faqReply: true };
+            } else if (faq.intent === "download") {
+              // The /links content itself: the full v2 announcement
+              // (links for EVERY system: Android, iOS, Windows, Mac
+              // M1, Mac Intel, Linux, website, all three bots) +
+              // poster + share line. sharePlan rides its own
+              // direct-send block, so no faqReply tag here: tagging
+              // it would send the announcement twice.
+              const plan = await messengerParity.handleText(senderId, "/links");
+              if (plan) return plan;
+            } else if (faq.intent === "name") {
+              if (faq.name) {
+                // The name in Coptic, directly.
+                const reply = copticNameReply(faq.name);
+                if (reply) return { texts: [{ text: reply }], voiceUrl: null, copticNameReply: true, faqReply: true };
+              } else {
+                // No name in the message ("عايز اسمي"): the user's
+                // registered name, if known.
+                let registered = "";
+                try {
+                  const record = senderId != null ? await getUser(env, `msgr:${senderId}`) : null;
+                  registered = String(record?.name ?? "").trim();
+                } catch { /* fall through to the ask flow */ }
+                if (registered) {
+                  const reply = copticNameReply(registered);
+                  if (reply) return { texts: [{ text: reply }], voiceUrl: null, copticNameReply: true, faqReply: true };
+                }
+              }
+              // No name to convert: ask for it directly (the existing
+              // copticNameAwaiting flow) — a prompt, never a pointer.
+              const plan = await messengerParity.handleText(senderId, "/copticname");
+              if (plan) return { ...plan, faqReply: true };
+            }
           }
           // A bare URL is not a dictionary word (a photo arriving via
           // Botcake as its URL is routed to the image path by the

@@ -1,9 +1,21 @@
 // src/faq.js
 //
-// FAQ auto-answers (user order 4 Dec 2026): the student asks about a
-// specific thing, the bot tells them which command/button to press to
-// reach it. The answers are POINTERS, in the user's approved wording,
-// applied as-is — never reworded.
+// FAQ direct entry (user order 4 Dec 2026, refined the same day): the
+// student asks about a specific thing, the bot takes them DIRECTLY
+// into it — never a pointer ("اكتب الأمر ..."). The matcher only
+// DETECTS the intent; the caller (src/index.js) ENTERS the flow by
+// reusing the bot's existing flow code (cert picker, level list,
+// get-code phone step, main menu, /links content, Coptic name).
+// The only answer text that still lives here is translatePhrase
+// ("الخاصية دي غير متاحة") — already a direct answer, not a pointer.
+//
+// SLASH RULE (user order 4 Dec 2026): a command counts ONLY with its
+// leading "/". Bare "start" / "links" / "getcode" / "learnhere" /
+// "copticname" (no slash) are dictionary words and match NOTHING here
+// — they fall through to dictionary search. Natural-language questions
+// ("عايز الكود", "how do I get the code", "محتاج اسم مينا") never
+// needed a slash and are unaffected. This overrides the earlier
+// deep-anticipation bare-command-name feature.
 //
 // The matcher is SEMANTIC, not literal: spelling mistakes (missing
 // hamza etc.) and paraphrases with the same meaning match. Arabic is
@@ -66,17 +78,23 @@
 //
 // Pure module: no imports, no I/O — unit-tested in test/faq.test.js.
 
+// The ONLY answer text left: a phrase translation is unavailable —
+// a direct answer, not a pointer. Every other intent is entered by
+// the caller, so no pointer text exists to drift or reword.
 export const FAQ_ANSWERS = {
-  getcode: "للحصول على الرقم الكودي اكتب الأمر /getcode واتبع الخطوات",
-  learning: "اكتب الأمر /learnhere واختار المستوى الأول — 17 درس، والتاني 10 دروس",
-  botinfo: "اكتب الأمر /start وهتلاقي كل اللي البوت بيعمله",
-  download: "اكتب الأمر /links وهتلاقي روابط التحميل لكل الأجهزة",
-  certificate: "اكتب الأمر /learnhere واختار الشهادة واكتب الرقم الكودي",
-  name: "اكتب الأمر /copticname واكتب الاسم",
   translatePhrase: "الخاصية دي غير متاحة",
 };
 
-export const FAQ_INTENTS = Object.keys(FAQ_ANSWERS);
+// The intents the matcher can return (the caller enters each one).
+export const FAQ_INTENTS = [
+  "getcode",
+  "certificate",
+  "name",
+  "learning",
+  "botinfo",
+  "download",
+  "translatePhrase",
+];
 
 // ---------------------------------------------------------------------------
 // Normalization (the user's rule, as specified)
@@ -431,7 +449,8 @@ function matchGetcode(tokens, normalized) {
   const set = tokenSet(tokens);
   if (hasKeyWord(set, "رقم") && hasKeyWord(set, "كودي")) return true;
   if (hasKeyWord(set, "get") && hasKeyWord(set, "code")) return true;
-  if (tokens.includes("getcode")) return true;
+  // SLASH RULE: bare "getcode" (no slash) is a dictionary word, never
+  // an intent — the /getcode command itself never reaches the matcher.
   const hasQuestionAr = tokens.some((t) => QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)));
   // "كود" with question context (عايز/ازاي/احصل/ينفع/غلط ...).
   if ((hasKeyWord(set, "كود") || hasKeyWord(set, "كودي")) && hasQuestionAr) return true;
@@ -492,7 +511,9 @@ function matchLearning(tokens, normalized) {
     hasKeyWord(set, "قبطي") || hasKeyWord(set, "coptic") ||
     hasKeyWord(set, "koptisch") || hasKeyWord(set, "copte");
   if (otherLang && !hasCopticWord) return false;
-  if (tokens.includes("learnhere")) return true;
+  // SLASH RULE: bare "learnhere" (no slash) is a dictionary word,
+  // never an intent — the /learnhere command itself never reaches
+  // the matcher.
   if (
     hasPhrase(normalized, "قواعد نطق") ||
     hasPhrase(normalized, "قواعد النطق") ||
@@ -536,6 +557,9 @@ function matchLearning(tokens, normalized) {
   // wordsMatch tolerates repeats and one-letter typos («leran»,
   // «cdoe»-style slips in the key words only).
   for (const token of tokens) {
+    // SLASH RULE: bare "learnhere" starts with "learn", so the prefix
+    // check below would catch it — skip the exact token.
+    if (token === "learnhere") continue;
     if (
       LATIN_LEARN_WORDS.some((w) => wordsMatch(token, w)) ||
       startsWithKey(token, "learn") || startsWithKey(token, "lern") ||
@@ -563,7 +587,6 @@ const LATIN_LEARN_WORDS = [
   "anfanger", "debutant", "debutants",
   "commencer", "commence", "fange", "anfangen", "anfang",
   "kurs", "kurse", "cours", "unterricht", "aussprache",
-  "learnhere",
 ];
 
 // Typo-tolerant word equality: exact, repeat-collapsed, or (Latin
@@ -712,7 +735,8 @@ function matchDownload(tokens, normalized) {
   const hasVerbLat = tokens.some((t) => DOWNLOAD_VERBS_LATIN.some((v) => wordsMatch(t, v)));
   const hasAppLat = tokens.some((t) => DOWNLOAD_APPS_LATIN.some((v) => wordsMatch(t, v)));
   if (hasVerbLat && hasAppLat) return true;
-  if (tokens.includes("links")) return true;
+  // SLASH RULE: bare "links" (no slash) is a dictionary word, never an
+  // intent — the /links command itself never reaches the matcher.
   if (
     (hasKeyWord(set, "link") || hasKeyWord(set, "lien")) &&
     (hasKeyWord(set, "download") || hasKeyWord(set, "telechargement") || hasKeyWord(set, "herunterladen") ||
@@ -785,9 +809,9 @@ const NAME_POSSESSIVE = ["اسمي", "اسمه", "اسمها", "اسمك", "ام
 
 function matchName(tokens, normalized) {
   const set = tokenSet(tokens);
-  // Bare «copticname» typed without the slash is the /copticname
-  // command (see matchFaq for the single-token case).
-  if (tokens.includes("copticname")) return true;
+  // SLASH RULE: bare "copticname" (no slash) is a dictionary word,
+  // never an intent — the /copticname command itself never reaches
+  // the matcher.
   const hasCoptic = set.has("بالقبطي") || hasPhrase(normalized, "بالحروف القبطيه");
   if (hasCoptic) {
     // «عايز اسمي بالقبطي» / «اسمي بالقبطي ايه»: a possessive name word
@@ -853,6 +877,85 @@ function matchName(tokens, normalized) {
   return false;
 }
 
+const NAME_ANCHORS = new Set(["اسم", "اسمي", "name", "nom", "namen"]);
+
+// A possessive before the name word ("my name", "mon nom", "mein
+// Name") means the speaker's own name is meant, not a name that was
+// given — nothing to extract.
+const NAME_POSSESSIVE_PREV = new Set([
+  "my", "mon", "ma", "mein", "meinen", "meine", "ton", "ta",
+  "dein", "deinen", "sa", "son",
+]);
+
+// Determiners/articles skipped between the name word and the name
+// itself ("the name of Mina", "le nom de Mina", "der Name der ...").
+// Listed literally (not spread from NAME_SKIP_AFTER, which is defined
+// below this point — spreading it here would hit the TDZ at load).
+const NAME_EXTRACT_SKIP = new Set([
+  "of", "the", "a", "an", "de", "der", "die", "das", "des", "du",
+  "la", "le", "les", "au", "aux", "den", "einen", "einem", "einer",
+  "un", "une",
+]);
+
+// Words after the name word that END the name (language words,
+// "بالقبطي", adverbs like "ضروري", verbs, question words) — the
+// name is the letter-token(s) before the first of these.
+const NAME_EXTRACT_STOP = new Set([
+  "بالقبطي", "بالحروف", "القبطيه", "القبطي", "قبطي", "لغه", "اللغه", "باللغه",
+  "coptic", "koptisch", "copte", "koptische", "koptischen",
+  "ضروري", "في", "على", "من", "الي", "الى", "عن", "مع", "او", "و",
+  "in", "auf", "en", "de", "du", "der", "die", "das", "den", "le", "la", "les",
+  "is", "ist", "est", "c", "the", "a", "an",
+  "عايز", "عايزه", "عاوز", "عاوزه", "محتاج", "محتاجه", "اكتب", "اكتبلي", "هات", "ابعت", "ابعتلي",
+  "need", "needs", "want", "wants", "give", "send", "write",
+  "brauche", "mochte", "will", "veux", "veut", "besoin",
+  "ايه", "ازاي", "كيف", "what", "how", "wie", "comment", "quoi",
+]);
+
+// Extract the person name from a matched name ask, or null when the
+// message carries no name ("عايز اسمي" / "write my name in Coptic" /
+// "عايز اكتب اسم امي بالحروف القبطية" — the caller then uses the
+// registered name, or asks directly). The name is the token(s) after
+// the name word ("اسم مينا" → "مينا", "I need the name Mina" → "Mina",
+// "je veux le nom de Mina" → "Mina", "عايز اسم مينا ضروري" → "مينا").
+// Multi-word names are kept ("مينا جرجس"). A thing's name never
+// reaches here — matchName's guardrail already rejected it.
+export function extractFaqName(tokens) {
+  const list = Array.isArray(tokens) ? tokens : [];
+  for (let i = 0; i < list.length; i++) {
+    const stem = strippedToken(list[i]);
+    if (!NAME_ANCHORS.has(list[i]) && !NAME_ANCHORS.has(stem)) continue;
+    // A possessive anchor ("اسمي" / "my name" / "mon nom" /
+    // "mein Name") names the speaker, not a name that was given.
+    if (NAME_POSSESSIVE.includes(list[i]) || NAME_POSSESSIVE.includes(stem)) return null;
+    if (i > 0 && NAME_POSSESSIVE_PREV.has(list[i - 1])) return null;
+    let j = i + 1;
+    while (j < list.length && NAME_EXTRACT_SKIP.has(list[j])) j++;
+    if (j >= list.length) return null;
+    const first = list[j];
+    const firstStem = strippedToken(first);
+    if (NAME_POSSESSIVE.includes(first) || NAME_POSSESSIVE.includes(firstStem)) return null;
+    if (NON_PERSON_NOUNS.has(first) || NON_PERSON_NOUNS.has(firstStem)) return null;
+    if (NAME_EXTRACT_STOP.has(first) || NAME_EXTRACT_STOP.has(firstStem)) return null;
+    if (!/^[\p{L}]{2,}$/u.test(first)) return null;
+    const parts = [first];
+    for (let k = j + 1; k < list.length && parts.length < 4; k++) {
+      const t = list[k];
+      const s = strippedToken(t);
+      if (NAME_EXTRACT_STOP.has(t) || NAME_EXTRACT_STOP.has(s)) break;
+      if (NON_PERSON_NOUNS.has(t) || NON_PERSON_NOUNS.has(s)) break;
+      if (!/^[\p{L}]{2,}$/u.test(t)) break;
+      parts.push(t);
+    }
+    // Latin names keep their capital (the transliterator capitalizes
+    // Coptic output from it); Arabic is unaffected by case.
+    return parts
+      .map((p) => (/^[a-z]/u.test(p) ? p[0].toUpperCase() + p.slice(1) : p))
+      .join(" ");
+  }
+  return null;
+}
+
 const LATIN_NAME_WORDS = ["name", "nom", "namen"];
 
 const NAME_NEED_VERBS = new Set([
@@ -913,7 +1016,11 @@ function isFusedIntentToken(token) {
   );
 }
 
-// Match one FAQ intent for a message. Returns { intent, answer }, or
+// Match one FAQ intent for a message. Returns { intent } — the caller
+// ENTERS that flow — or { intent: "name", name } when the message
+// carries the name to convert (null when it carries none), or
+// { intent: "translatePhrase", answer } (the unavailable-feature
+// reply, the only answer text left), or
 // { intent: "translateOneWord" | "meaningWord", word } (no answer — the
 // caller searches the word), or null (fall through to the normal
 // dictionary search).
@@ -941,29 +1048,27 @@ export function matchFaq(value) {
     const word = translateContentWords(raw)[0];
     // «ترجم اسمي» / "translate my name" / «traduis mon nom» is a
     // name ask, not a translation: the name intent owns «اسمي» /
-    // "name" even when it rides in as a translate content word.
+    // "name" even when it rides in as a translate content word. No
+    // name is given here ("ترجم اسمي" / "translate my name") — the
+    // caller uses the registered name, or asks directly.
     if (
       NAME_POSSESSIVE.includes(word) || NAME_POSSESSIVE.includes(strippedToken(word)) ||
       LATIN_NAME_WORDS.includes(word)
     ) {
-      return { intent: "name", answer: FAQ_ANSWERS.name };
+      return { intent: "name" };
     }
     return { intent: "translateOneWord", word };
   }
   // Meaning of a word: «معنى كلمة X» → search X itself.
   const meaningWord = extractMeaningWord(tokens);
   if (meaningWord) return { intent: "meaningWord", word: meaningWord };
-  // Bare command names without the slash («learnhere», «getcode»,
-  // «copticname», «links», «start» typed as plain words) point to
-  // the command — these are not dictionary words, so they cannot
-  // collide with a lookup. Bare «start» is the /start command
-  // (bot-info); «how do I start» in a longer message still reaches
-  // the learning intent below.
+  // SLASH RULE: there are NO bare command-name triggers anymore —
+  // "start" / "links" / "getcode" / "learnhere" / "copticname" typed
+  // without the slash are dictionary words (the single-token guard
+  // below returns null for them, like any bare word). A command only
+  // counts with its leading "/", and slash commands never reach the
+  // matcher at all (the caller runs it after the parity layer).
   if (tokens.length === 1) {
-    const bareCommand = BARE_COMMAND_INTENTS[tokens[0]];
-    if (bareCommand) {
-      return { intent: bareCommand, answer: FAQ_ANSWERS[bareCommand] };
-    }
     // Single intent-word + question mark («الكود؟», «الشهادة؟»,
     // «الدروس؟», «التطبيق؟», «code?») is a QUESTION about that thing,
     // not a dictionary lookup — none of these words is a dictionary
@@ -971,7 +1076,7 @@ export function matchFaq(value) {
     // «الكيبورد؟» never matches (no keyboard intent on Messenger).
     if (/[؟?]\s*$/u.test(raw)) {
       const q = QUESTION_MARK_INTENTS[strippedToken(tokens[0])] ?? QUESTION_MARK_INTENTS[tokens[0]];
-      if (q) return { intent: q, answer: FAQ_ANSWERS[q] };
+      if (q) return { intent: q };
     }
   }
   // GUARDRAIL: a bare single word could be a dictionary lookup —
@@ -986,23 +1091,14 @@ export function matchFaq(value) {
     }
   }
   const normalized = normalizeFaqText(raw);
-  if (matchGetcode(tokens, normalized)) return { intent: "getcode", answer: FAQ_ANSWERS.getcode };
-  if (matchCertificate(tokens)) return { intent: "certificate", answer: FAQ_ANSWERS.certificate };
-  if (matchName(tokens, normalized)) return { intent: "name", answer: FAQ_ANSWERS.name };
-  if (matchLearning(tokens, normalized)) return { intent: "learning", answer: FAQ_ANSWERS.learning };
-  if (matchBotinfo(tokens, normalized)) return { intent: "botinfo", answer: FAQ_ANSWERS.botinfo };
-  if (matchDownload(tokens, normalized)) return { intent: "download", answer: FAQ_ANSWERS.download };
+  if (matchGetcode(tokens, normalized)) return { intent: "getcode" };
+  if (matchCertificate(tokens)) return { intent: "certificate" };
+  if (matchName(tokens, normalized)) return { intent: "name", name: extractFaqName(tokens) ?? undefined };
+  if (matchLearning(tokens, normalized)) return { intent: "learning" };
+  if (matchBotinfo(tokens, normalized)) return { intent: "botinfo" };
+  if (matchDownload(tokens, normalized)) return { intent: "download" };
   return null;
 }
-
-// Bare command names typed without the slash → the command's intent.
-const BARE_COMMAND_INTENTS = {
-  getcode: "getcode",
-  learnhere: "learning",
-  copticname: "name",
-  links: "download",
-  start: "botinfo",
-};
 
 // Single intent-word + «؟»/«?» → that intent. Conservative: only the
 // clear intent words; «سلام؟» stays a lookup, «الكيبورد؟» never
