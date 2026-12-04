@@ -32,9 +32,15 @@
 // the first-time name gate, so those turns never reach this module.
 //
 // The exam-gating question ("انا دخلت اول امتحان مش راضي ادخل الامتحان
-// الثاني") is EXCLUDED by order: there is no exam intent here, no
+// الثاني") is EXCLUDED by order: there is no exam-LOCKING intent here, no
 // answer, and no command to point to — it falls through to dictionary
-// search exactly as before.
+// search exactly as before. The NEW exam intents below (oralQuiz /
+// electronicExam) are about ENTERING the learning part, not exam locking:
+// they reuse the learning entry, and the FINAL exam («الامتحان النهائي» /
+// "final exam") never routes to them either — it is a different flow
+// (follow-up pending). The code-error intent (codeError) is a direct
+// reply ordered by the user: a code the exam rejects is an admin
+// problem («تواصل مع المسؤول لحل مشكلتك» + his Facebook page link).
 //
 // Translation rule (user order): /translate stays CLOSED to students —
 // this module never points anyone to it. A phrase-translation request
@@ -78,11 +84,15 @@
 //
 // Pure module: no imports, no I/O — unit-tested in test/faq.test.js.
 
-// The ONLY answer text left: a phrase translation is unavailable —
-// a direct answer, not a pointer. Every other intent is entered by
-// the caller, so no pointer text exists to drift or reword.
+// The answer texts that live here: a phrase translation is unavailable
+// ("الخاصية دي غير متاحة") — already a direct answer, not a pointer —
+// and a code the exam rejects gets the user's exact words + his
+// Facebook page link (Messenger only, user order 4 Dec 2026). Every
+// other intent is entered by the caller, so no pointer text exists to
+// drift or reword.
 export const FAQ_ANSWERS = {
   translatePhrase: "الخاصية دي غير متاحة",
+  codeError: "تواصل مع المسؤول لحل مشكلتك\nhttps://www.facebook.com/ebram55",
 };
 
 // The intents the matcher can return (the caller enters each one).
@@ -91,6 +101,9 @@ export const FAQ_INTENTS = [
   "certificate",
   "name",
   "learning",
+  "oralQuiz",
+  "electronicExam",
+  "codeError",
   "botinfo",
   "download",
   "translatePhrase",
@@ -208,6 +221,10 @@ const EDIT1_LATIN_WORDS = new Set([
   "koptisch", "copte", "lernen", "apprendre", "lektion", "lektionen",
   "lecon", "lecons", "niveau", "niveaux", "telecharger",
   "herunterladen", "application", "unterricht", "aussprache",
+  // Oral quiz / electronic exam / code-error key words (user order
+  // 4 Dec 2026): one-letter slips («orla», «cdoe», «exma») still hit.
+  "oral", "quiz", "exam", "exams", "examination", "examen", "epreuve",
+  "wrong", "invalid", "error", "incorrect", "erreur", "falsch", "fehler",
 ]);
 
 // Typo-tolerant key-word check: exact, repeat-collapsed, or (Latin
@@ -575,6 +592,195 @@ function matchLearning(tokens, normalized) {
     (hasKeyWord(set, "read") || hasKeyWord(set, "reading") || hasKeyWord(set, "speak") || hasKeyWord(set, "speaking") ||
       hasKeyWord(set, "lesen") || hasKeyWord(set, "sprechen") || hasKeyWord(set, "lire"))
   ) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Oral quiz / electronic exam (user order 4 Dec 2026): both ENTER the
+// learning part — the caller sends the same level choice as the
+// learning intent (same 1/2 handling). They are DISTINCT intents so
+// each can be tested on its own. A bare exam/oral word alone stays a
+// dictionary search (the single-token guardrail in matchFaq), and
+// «الامتحان النهائي» / "final exam" NEVER routes here — the final
+// exam is a different flow (follow-up pending).
+// ---------------------------------------------------------------------------
+
+// Want/take verbs for the oral quiz («عايز الشفوي», «حل الشفوي»).
+const ORAL_WANT_AR = new Set([
+  "عايز", "عايزه", "عاوز", "عاوزه", "عايزين", "عاوزين",
+  "محتاج", "محتاجه", "محتاجين",
+  "بدي", "اريد", "ابغي", "ابغى", "بغيت",
+  "نفسي",
+]);
+// Substring forms for fused tokens («عايزالشفوي»).
+const ORAL_WANT_SUBSTR = ["عايز", "عاوز", "محتاج", "بدي", "اريد", "ابغي", "بغيت"];
+// Latin: «oral» + a quiz/exam word, or «oral» + a want/take verb.
+const ORAL_EXAM_LATIN = [
+  "quiz", "quizzes", "exam", "exams", "examination", "test", "tests",
+  "examen", "examens", "epreuve", "epreuves",
+];
+const ORAL_WANT_LATIN = [
+  "want", "wants", "need", "needs", "take", "takes", "start", "starts",
+  "give", "gives", "veux", "veut", "voudrais", "passer", "faire",
+];
+
+function matchOralQuiz(tokens, normalized) {
+  const set = tokenSet(tokens);
+  // DE: «mündliche Prüfung» (normalized «mundliche prufung»).
+  const hasMundlich = tokens.some((t) => t.startsWith("mundlich"));
+  const hasPruf = tokens.some((t) => t.startsWith("pruf"));
+  if (hasMundlich && hasPruf) return true;
+  // AR: شفوي/شفهي + a want/take verb («عايز الشفوي», «حل الشفوي»,
+  // «عايز اختبار الشفوي», «عايز أمتحن شفوي»).
+  const hasOralAr = hasKeyWord(set, "شفوي") || hasKeyWord(set, "شفهي");
+  if (hasOralAr) {
+    if (tokens.some((t) => {
+      const s = strippedToken(t);
+      return ORAL_WANT_AR.has(s) || ORAL_WANT_AR.has(t) ||
+        s === "حل" || s === "احل" ||
+        // The stem is «امتح»: the noun «امتحان» does not start with
+        // the verb «امتحن».
+        s.startsWith("امتح") || s.startsWith("اختب");
+    })) return true;
+    // Fused: «عايزالشفوي» — one token holding both.
+    if (tokens.some((t) => t.includes("شفوي") && ORAL_WANT_SUBSTR.some((w) => t.includes(w)))) return true;
+  }
+  // EN/FR: «oral» + a quiz/exam word («oral quiz», «examen oral»),
+  // or «oral» + a want/take verb («I want the oral exam»).
+  if (tokens.some((t) => wordsMatch(t, "oral"))) {
+    if (tokens.some((t) => ORAL_EXAM_LATIN.some((w) => wordsMatch(t, w)))) return true;
+    if (tokens.some((t) => ORAL_WANT_LATIN.some((w) => wordsMatch(t, w)))) return true;
+  }
+  return false;
+}
+
+// Want/take verbs for the electronic exam («عايز امتحن», «عايز الامتحان»).
+const EXAM_WANT_AR = new Set([
+  "عايز", "عايزه", "عاوز", "عاوزه", "عايزين", "عاوزين",
+  "محتاج", "محتاجه", "محتاجين",
+  "بدي", "اريد", "ابغي", "ابغى", "بغيت",
+  "نفسي", "حل", "احل", "اعمل",
+  "ابدا", "ابتدي", "ابدي", "ابدء",
+]);
+// Substring forms for fused tokens («عايزامتحن»).
+const EXAM_WANT_SUBSTR = ["عايز", "عاوز", "محتاج", "بدي", "اريد", "ابغي", "بغيت", "احل"];
+const EXAM_WANT_LATIN = [
+  "want", "wants", "need", "needs", "take", "takes", "do", "does",
+  "start", "starts", "give", "gives",
+  "mochte", "mochten", "will", "willst", "brauche", "brauchst",
+  "machen", "mache", "ablegen",
+  "veux", "veut", "voudrais", "passer", "faire",
+];
+const EXAM_RESULT_LATIN = [
+  "result", "results", "score", "scores", "grade", "grades",
+  "ergebnis", "resultat", "resultats",
+];
+
+function matchElectronicExam(tokens, normalized) {
+  const set = tokenSet(tokens);
+  // FINAL: «الامتحان النهائي» / "final exam" — never the learning entry.
+  if (set.has("نهايي") || tokens.includes("final")) return false;
+  // RESULT: «عايز اعرف نتيجتي في الامتحان» / "my exam result" is a
+  // result question, not an exam entry.
+  if (tokens.some((t) => strippedToken(t).startsWith("نتيج"))) return false;
+  if (tokens.some((t) => EXAM_RESULT_LATIN.includes(t))) return false;
+  // GATING: an enter-verb + an ordinal («عايز ادخل الامتحان الثاني»)
+  // is the excluded gating question, not an exam entry. A plain
+  // «عايز ادخل الامتحان» (no ordinal) still enters.
+  const hasEnterAr = tokens.some((t) => {
+    const s = strippedToken(t);
+    return ["ادخل", "دخلت", "دخل", "يدخل", "تدخل"].includes(s) || s.startsWith("دخل");
+  });
+  const hasOrdinalAr = tokens.some((t) =>
+    ["اول", "الاول", "ثاني", "الثاني", "تاني", "التاني"].includes(strippedToken(t)));
+  if (hasEnterAr && hasOrdinalAr) return false;
+  const hasEnterLat = tokens.some((t) => ["enter", "enters", "entered", "entering"].includes(t));
+  const hasOrdinalLat = tokens.some((t) =>
+    ["first", "second", "1st", "2nd", "erste", "zweite", "zweiten", "premier", "premiere", "deuxieme"].includes(t));
+  if (hasEnterLat && hasOrdinalLat) return false;
+  // AR: امتحن/امتحان/اختبار + a want/take verb, or + «الكتروني».
+  // The stem is «امتح», not «امتحن»: the noun «امتحان» (ا-م-ت-ح-ا-ن)
+  // does NOT start with the verb «امتحن» (ا-م-ت-ح-ن).
+  const hasExamAr = tokens.some((t) => {
+    const s = strippedToken(t);
+    return s.startsWith("امتح") || s.startsWith("اختب");
+  });
+  if (hasExamAr) {
+    if (tokens.some((t) => EXAM_WANT_AR.has(strippedToken(t)) || EXAM_WANT_AR.has(t))) return true;
+    if (hasKeyWord(set, "الكتروني") || hasKeyWord(set, "اونلاين")) return true;
+    // Fused: «عايزامتحن» / «عايزالامتحان».
+    if (tokens.some((t) => (t.includes("امتح") || t.includes("اختب")) && EXAM_WANT_SUBSTR.some((w) => t.includes(w)))) return true;
+  }
+  // Latin: exam/Prüfung/examen + a want/take verb («I want to take
+  // the exam», «ich möchte die Prüfung machen», «je veux passer
+  // l'examen»), or + electronic/online («electronic exam»,
+  // «elektronische Prüfung», «examen électronique»).
+  const hasExamLat =
+    tokens.some((t) => wordsMatch(t, "exam") || wordsMatch(t, "exams") || wordsMatch(t, "examination")) ||
+    tokens.some((t) => t.startsWith("pruf")) ||
+    tokens.some((t) => wordsMatch(t, "examen") || wordsMatch(t, "examens") || wordsMatch(t, "epreuve") || wordsMatch(t, "epreuves"));
+  if (hasExamLat) {
+    if (tokens.some((t) => EXAM_WANT_LATIN.some((w) => wordsMatch(t, w)))) return true;
+    if (tokens.some((t) => ["electronic", "online", "elektronisch", "elektronische", "elektronischen", "electronique"].includes(t))) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Code rejected by the exam (user order 4 Dec 2026): the student says
+// the code is wrong / refused when they enter it in the exam — the
+// reply is the user's exact words («تواصل مع المسؤول لحل مشكلتك») +
+// his Facebook page link (Messenger only). This is a SPECIFIC intent
+// with an explicit reply he ordered — NOT the generic admin-contact
+// fallback, which stays unapproved and must not be added anywhere
+// else. Where both could match, the error intent wins over get-code
+// ONLY when an error word is present: «عايز الرقم الكودي» / «الكود
+// ضاع مني» / «نسيت الكود» (no error word) stay get-code. Runs BEFORE
+// get-code in matchFaq.
+// ---------------------------------------------------------------------------
+
+// Standalone error words («الكود غلط», "the code is wrong", «der Code
+// ist falsch», "le code est incorrect", "invalid code", «الكود مرفوض»).
+// «faux» is deliberately NOT here: «mon code est faux» stays get-code
+// (it was never in the ordered error list).
+const CODE_ERROR_AR = new Set(["خطا", "غلط", "مرفوض"]);
+const CODE_ERROR_LATIN = [
+  "wrong", "invalid", "error", "errors", "incorrect", "erreur",
+  "falsch", "fehler",
+];
+
+function matchCodeError(tokens, normalized) {
+  const set = tokenSet(tokens);
+  // Code word: «كود»/«كودي» (or «رقم كودي»), or Latin «code»
+  // (typo-tolerant: «cdoe»).
+  const hasCode =
+    hasKeyWord(set, "كود") || hasKeyWord(set, "كودي") || hasKeyWord(set, "code");
+  if (!hasCode) return false;
+  // Tier A: a standalone error word.
+  if (tokens.some((t) => CODE_ERROR_AR.has(t) || CODE_ERROR_AR.has(strippedToken(t)))) return true;
+  if (tokens.some((t) => CODE_ERROR_LATIN.some((w) => wordsMatch(t, w) || t.startsWith(w)))) return true;
+  // «مش قابل الكود» / «مش راضي يقبل»: مش + a قبل/يقبل stem.
+  if (tokens.includes("مش") && tokens.some((t) => {
+    const s = strippedToken(t);
+    return s === "قابل" || s.startsWith("قبل") || s.startsWith("يقبل") || s.startsWith("بيقبل");
+  })) return true;
+  // Tier B: not-working + the exam («الكود مش شغال في الامتحان»,
+  // "my code doesn't work in the exam", «der Code funktioniert nicht
+  // in der Prüfung», "le code ne fonctionne pas dans l'examen") —
+  // without the exam word these stay get-code («الكود مش شغال»,
+  // "the code doesn't work").
+  const hasExamWord =
+    tokens.some((t) => strippedToken(t).startsWith("امتح")) ||
+    tokens.some((t) => wordsMatch(t, "exam") || wordsMatch(t, "exams")) ||
+    tokens.some((t) => t.startsWith("pruf")) ||
+    tokens.some((t) => wordsMatch(t, "examen") || wordsMatch(t, "examens"));
+  if (!hasExamWord) return false;
+  if (tokens.includes("مش") && tokens.some((t) => strippedToken(t).startsWith("شغال"))) return true;
+  // "doesn't" normalizes to the tokens «doesn» + «t» (the apostrophe
+  // is a separator), so the negation is «doesn»/«don», never «doesnt».
+  if (tokens.some((t) => ["work", "works", "working"].includes(t)) && tokens.some((t) => ["doesn", "don", "not", "never"].includes(t))) return true;
+  if (tokens.includes("funktioniert") && tokens.includes("nicht")) return true;
+  if (tokens.includes("fonctionne") && (tokens.includes("pas") || tokens.includes("ne"))) return true;
   return false;
 }
 
@@ -1019,8 +1225,9 @@ function isFusedIntentToken(token) {
 // Match one FAQ intent for a message. Returns { intent } — the caller
 // ENTERS that flow — or { intent: "name", name } when the message
 // carries the name to convert (null when it carries none), or
-// { intent: "translatePhrase", answer } (the unavailable-feature
-// reply, the only answer text left), or
+// { intent: "translatePhrase" | "codeError", answer } (a direct reply:
+// the unavailable-feature answer, or the user's exact code-error
+// words + his Facebook page link), or
 // { intent: "translateOneWord" | "meaningWord", word } (no answer — the
 // caller searches the word), or null (fall through to the normal
 // dictionary search).
@@ -1091,9 +1298,18 @@ export function matchFaq(value) {
     }
   }
   const normalized = normalizeFaqText(raw);
+  // The code-error reply wins over get-code only when an error word
+  // is present (see matchCodeError) — it runs first.
+  if (matchCodeError(tokens, normalized)) return { intent: "codeError", answer: FAQ_ANSWERS.codeError };
   if (matchGetcode(tokens, normalized)) return { intent: "getcode" };
   if (matchCertificate(tokens)) return { intent: "certificate" };
   if (matchName(tokens, normalized)) return { intent: "name", name: extractFaqName(tokens) ?? undefined };
+  // Oral quiz / electronic exam enter the learning part (the same
+  // level choice as learning) — distinct intents so each can be
+  // tested on its own. The oral quiz runs first: «عايز امتحن شفوي»
+  // is oral, not written.
+  if (matchOralQuiz(tokens, normalized)) return { intent: "oralQuiz" };
+  if (matchElectronicExam(tokens, normalized)) return { intent: "electronicExam" };
   if (matchLearning(tokens, normalized)) return { intent: "learning" };
   if (matchBotinfo(tokens, normalized)) return { intent: "botinfo" };
   if (matchDownload(tokens, normalized)) return { intent: "download" };

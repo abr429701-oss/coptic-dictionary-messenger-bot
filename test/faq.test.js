@@ -11,19 +11,22 @@ import assert from "node:assert/strict";
 import { matchFaq, faqAnswerFor, translateContentWordCount, FAQ_ANSWERS, FAQ_INTENTS, normalizeFaqText, extractFaqName, faqTokens } from "../src/faq.js";
 
 // The pointer answers (A1–A7) are GONE: the caller enters the flow
-// directly, so there is no pointer text to assert. Only A8 survives —
-// a phrase translation is unavailable, and that IS the direct reply.
+// directly, so there is no pointer text to assert. Two direct replies
+// survive: A8 (a phrase translation is unavailable) and codeError (the
+// user's exact words + his Facebook page link, Messenger only).
 const A8 = "الخاصية دي غير متاحة";
+const CODE_ERROR_REPLY = "تواصل مع المسؤول لحل مشكلتك\nhttps://www.facebook.com/ebram55";
 
-test("direct entry: no pointer answers remain — only the unavailable-feature reply", () => {
+test("direct entry: no pointer answers remain — only the two direct replies", () => {
   assert.equal(FAQ_ANSWERS.translatePhrase, A8);
+  assert.equal(FAQ_ANSWERS.codeError, CODE_ERROR_REPLY);
   for (const [intent, answer] of Object.entries(FAQ_ANSWERS)) {
     assert.ok(!answer.includes("اكتب الأمر"), `${intent}: no pointer text`);
     assert.ok(!answer.includes("اضغط"), `${intent}: no اضغط`);
   }
   assert.deepEqual(
     [...FAQ_INTENTS].sort(),
-    ["botinfo", "certificate", "download", "getcode", "learning", "name", "translatePhrase"].sort(),
+    ["botinfo", "certificate", "codeError", "download", "electronicExam", "getcode", "learning", "name", "oralQuiz", "translatePhrase"].sort(),
   );
   // The matcher returns an intent to ENTER, never an answer to send —
   // except translatePhrase, whose answer IS the direct reply.
@@ -52,7 +55,6 @@ test("A1 get-code: question phrasings, fuzzy hamza, get code", () => {
     "إزاي أجيب الرقم الكودي؟",
     "عايز الرقم الكودي",
     "عايز احصل على الرقم الكودي",
-    "الكود بتاعي غلط",
     "عايز كود",
     "فين الكود",
     "ازاي اطلع الكود",
@@ -62,12 +64,14 @@ test("A1 get-code: question phrasings, fuzzy hamza, get code", () => {
     "الكود ضاع مني",
     "نسيت الكود",
     "الكود مش شغال",
-    "بيقولي الكود غلط",
     "عايز رقمي الكودي",
     "عايز استلم الكود",
   ]) {
     assert.equal(matchFaq(text)?.intent, "getcode", text);
   }
+  // Error-word phrasings are NOT get-code anymore (user order 4 Dec
+  // 2026): «الكود بتاعي غلط» / «بيقولي الكود غلط» route to codeError
+  // — see the code-error test below.
 });
 
 test("A2 learning: learn / lessons / levels / pronunciation rules", () => {
@@ -88,6 +92,167 @@ test("A2 learning: learn / lessons / levels / pronunciation rules", () => {
     "عايز الدروس",
   ]) {
     assert.equal(matchFaq(text)?.intent, "learning", text);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Oral quiz / electronic exam (user order 4 Dec 2026): both ENTER the
+// learning part (the same level choice as learning) — distinct intents
+// so each can be tested on its own. No «اضغط» and no «اكتب الأمر» in
+// any new user-facing text: the entry IS the level choice itself.
+// ---------------------------------------------------------------------------
+
+test("oral quiz: want/take + oral, AR/EN/DE/FR", () => {
+  for (const text of [
+    "عايز احل الشفوي",
+    "عايز الشفوي",
+    "حل الشفوي",
+    "عايز اختبار الشفوي",
+    "عايز أمتحن شفوي",
+    "محتاج الشفوي",
+    "I want to take the oral quiz",
+    "oral quiz",
+    "I want the oral exam",
+    "oral exam",
+    "ich möchte die mündliche Prüfung machen",
+    "mündliche Prüfung",
+    "je veux passer l'examen oral",
+    "examen oral",
+  ]) {
+    assert.equal(matchFaq(text)?.intent, "oralQuiz", text);
+    assert.equal(matchFaq(text)?.answer, undefined, text);
+  }
+  // Oral beats written: «عايز امتحن شفوي» is the oral quiz, not the
+  // electronic exam.
+  assert.equal(matchFaq("عايز امتحن شفوي")?.intent, "oralQuiz");
+});
+
+test("electronic exam: want/take + exam, AR/EN/DE/FR", () => {
+  for (const text of [
+    "عايز الامتحان الإلكتروني",
+    "عايز امتحن",
+    "عايز الامتحان",
+    "عايز أمتحن",
+    "الامتحان الإلكتروني",
+    "محتاج امتحن",
+    "I want to take the exam",
+    "electronic exam",
+    "I want the online exam",
+    "ich möchte die Prüfung machen",
+    "elektronische Prüfung",
+    "je veux passer l'examen",
+    "examen électronique",
+  ]) {
+    assert.equal(matchFaq(text)?.intent, "electronicExam", text);
+    assert.equal(matchFaq(text)?.answer, undefined, text);
+  }
+  assert.equal(matchFaq("عايز امتحن")?.intent, "electronicExam");
+});
+
+test("electronic exam negatives: bare words, the FINAL exam, gating/result questions", () => {
+  // Bare words alone stay dictionary searches (covered in the bare
+  // single-word test too).
+  for (const text of ["امتحان", "الامتحان", "الشفوي", "exam", "oral"]) {
+    assert.equal(matchFaq(text), null, text);
+  }
+  // The FINAL exam never routes to the learning entry (follow-up
+  // pending): it falls through, unmatched.
+  for (const text of [
+    "الامتحان النهائي",
+    "عايز الامتحان النهائي",
+    "الامتحان النهائي امتى",
+    "I want to take the final exam",
+    "final exam",
+    "die Abschlussprüfung",
+  ]) {
+    assert.equal(matchFaq(text), null, text);
+    assert.notEqual(matchFaq(text)?.intent, "learning", text);
+    assert.notEqual(matchFaq(text)?.intent, "electronicExam", text);
+  }
+  // The exam-gating question stays excluded (already covered by the
+  // EXCLUDED test — re-asserted here so the new matcher cannot
+  // swallow it), and a result question is not an exam entry.
+  for (const text of [
+    "انا دخلت اول امتحان مش راضي ادخل الامتحان الثاني",
+    "انا خلصت الامتحان الاول عايز ادخل الثاني",
+    "عايز اعرف نتيجتي في الامتحان",
+    "فين الامتحان",
+    "الامتحان الثاني امتى",
+    "I want to know my result in the exam",
+  ]) {
+    assert.equal(matchFaq(text), null, text);
+  }
+  // A plain «عايز ادخل الامتحان» (no ordinal) still enters.
+  assert.equal(matchFaq("عايز ادخل الامتحان")?.intent, "electronicExam");
+});
+
+// ---------------------------------------------------------------------------
+// Code rejected by the exam (user order 4 Dec 2026): the student says
+// the code is wrong / refused when they enter it in the exam — the
+// reply is the user's exact words + his Facebook page link (Messenger
+// only). This is a SPECIFIC intent with an explicit reply he ordered —
+// NOT the generic admin-contact fallback.
+// ---------------------------------------------------------------------------
+
+test("code-error in the exam: error word + code word, AR/EN/DE/FR", () => {
+  for (const text of [
+    "بكتب الرقم الكودي في الامتحان وبيقولي خطأ",
+    "الرقم الكودي خطأ",
+    "الكود غلط في الامتحان",
+    "بيقولي الكود غلط",
+    "كتبت الكود وطلع خطأ",
+    "الامتحان مش قابل الكود",
+    "الكود مرفوض",
+    "الكود مش شغال في الامتحان",
+    "الكود بتاعي غلط",
+    "I enter the code in the exam and it says error",
+    "the code is wrong",
+    "my code doesn't work in the exam",
+    "invalid code",
+    "ich gebe den Code in der Prüfung ein und es sagt Fehler",
+    "der Code ist falsch",
+    "der Code funktioniert nicht in der Prüfung",
+    "j'entre le code dans l'examen et ça dit erreur",
+    "le code est incorrect",
+    "le code ne fonctionne pas dans l'examen",
+  ]) {
+    const hit = matchFaq(text);
+    assert.equal(hit?.intent, "codeError", text);
+    assert.equal(hit?.answer, CODE_ERROR_REPLY, text);
+    assert.equal(faqAnswerFor(text), CODE_ERROR_REPLY, text);
+  }
+  // The reply is the user's exact words + his page link, verbatim.
+  assert.equal(FAQ_ANSWERS.codeError, CODE_ERROR_REPLY);
+  assert.ok(CODE_ERROR_REPLY.includes("https://www.facebook.com/ebram55"), "the admin page link rides along");
+  assert.ok(!CODE_ERROR_REPLY.includes("اضغط"), "no اضغط");
+  assert.ok(!CODE_ERROR_REPLY.includes("اكتب الأمر"), "no pointer text");
+});
+
+test("code-error negatives: get-code phrasings without an error word stay get-code", () => {
+  for (const text of [
+    "عايز الرقم الكودي",
+    "الكود ضاع مني",
+    "نسيت الكود",
+    "الكود مش شغال",
+    "الكود مش راضي يطلع",
+    "الكود اتمسح",
+    "مفيش كود",
+    "the code doesn't work",
+    "my code is not working",
+    "der Code funktioniert nicht",
+    "le code ne fonctionne pas",
+    // «faux» was never in the ordered error list.
+    "mon code est faux",
+    "my code still hasn't arrived",
+  ]) {
+    assert.equal(matchFaq(text)?.intent, "getcode", text);
+  }
+  // Bare «الكود» alone stays a dictionary search.
+  assert.equal(matchFaq("الكود"), null);
+  // The generic admin-contact fallback stays unapproved: asking for
+  // the admin with no code-error context matches nothing.
+  for (const text of ["عايز اكلم الادمن", "عايز اتواصل مع حد", "مين المسؤول"]) {
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
@@ -270,6 +435,14 @@ test("no match: bare single words fall through to dictionary search", () => {
     "تثبيت",
     "بوت",
     "hello",
+    // Bare exam/oral words alone stay dictionary searches too (user
+    // order 4 Dec 2026): «امتحان» / «الشفوي» / "exam" / "oral".
+    "امتحان",
+    "الامتحان",
+    "الشفوي",
+    "شفوي",
+    "exam",
+    "oral",
   ]) {
     assert.equal(matchFaq(text), null, text);
   }
@@ -329,7 +502,6 @@ test("A1 get-code (EN/DE/FR)", () => {
   for (const text of [
     "how do I get the code",
     "I forgot my code",
-    "my code is wrong",
     "where is my code",
     "the code doesn't work",
     "I need my code",
@@ -340,7 +512,6 @@ test("A1 get-code (EN/DE/FR)", () => {
     "ich habe meinen Code vergessen",
     "der Code funktioniert nicht",
     "wo ist mein Code",
-    "mein Code ist falsch",
     "was ist der Code",
     "comment obtenir le code",
     "j'ai oublié mon code",
@@ -351,6 +522,10 @@ test("A1 get-code (EN/DE/FR)", () => {
   ]) {
     assert.equal(matchFaq(text)?.intent, "getcode", text);
   }
+  // Error-word phrasings are NOT get-code anymore (user order 4 Dec
+  // 2026): "my code is wrong" / "mein Code ist falsch" route to
+  // codeError — see the code-error test below. "mon code est faux"
+  // stays get-code: «faux» was never in the ordered error list.
 });
 
 test("A2 learning (EN/DE/FR): learn / start / lessons / levels / pronunciation", () => {
@@ -605,7 +780,9 @@ test("typos and sloppy typing: repeated letters collapse, one-letter slips in ke
     ["عايز اتعلمم", "learning"],
     ["تعللم قبطي", "learning"],
     ["الشهااده بتطلع امتى", "certificate"],
-    ["my cdoe is wrong", "getcode"],
+    // One-letter slip in the code word + an error word: the code-error
+    // intent, not get-code (user order 4 Dec 2026).
+    ["my cdoe is wrong", "codeError"],
     ["i want to leran coptic", "learning"],
     ["how do i get the certifcate", "certificate"],
     ["dowload the app", "download"],
@@ -940,6 +1117,53 @@ test("e2e /botcake: learning question opens the level choice directly, then 1 op
   const calls2 = [];
   const { envelope: env2 } = await postBotcake({ psid: PSID, text: "1" }, kv, calls2);
   assert.match(allTexts(env2, calls2), /المستوى الأول — اختر:/u, "1 opens level 1's lessons");
+});
+
+test("e2e /botcake: oral-quiz question opens the level choice directly, then 1 opens level 1", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "عايز احل الشفوي" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send for the level choice");
+  assert.match(direct[0].body.message.text, /🎓 التعلم — اختر المستوى:/u, "the same level choice as learning, not a pointer");
+  assert.match(direct[0].body.message.text, /1\. المستوى الأول/u);
+  assert.ok(!direct[0].body.message.text.includes("اكتب الأمر"), "no pointer text anywhere");
+  assert.equal(direct[0].body.message.quick_replies?.length, 2, "both levels as quick replies");
+  // Follow-up: bare 1 picks level 1 from the live menu (flow-entry state).
+  const calls2 = [];
+  const { envelope: env2 } = await postBotcake({ psid: PSID, text: "1" }, kv, calls2);
+  assert.match(allTexts(env2, calls2), /المستوى الأول — اختر:/u, "1 opens level 1's lessons");
+});
+
+test("e2e /botcake: electronic-exam question opens the level choice directly, then 2 opens level 2", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "عايز امتحن" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send for the level choice");
+  assert.match(direct[0].body.message.text, /🎓 التعلم — اختر المستوى:/u, "the same level choice as learning, not a pointer");
+  assert.match(direct[0].body.message.text, /2\. المستوى الثاني/u);
+  assert.ok(!direct[0].body.message.text.includes("اكتب الأمر"), "no pointer text anywhere");
+  // Follow-up: bare 2 picks level 2 from the live menu (flow-entry state).
+  const calls2 = [];
+  const { envelope: env2 } = await postBotcake({ psid: PSID, text: "2" }, kv, calls2);
+  assert.match(allTexts(env2, calls2), /المستوى الثاني — اختر:/u, "2 opens level 2's lessons");
+});
+
+test("e2e /botcake: code-error question gets the exact reply + the admin page link", async () => {
+  const kv = namedKv();
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: PSID, text: "الكود غلط في الامتحان" }, kv, calls);
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send for the reply");
+  assert.equal(direct[0].body.message.text, CODE_ERROR_REPLY, "the user's exact words + his page link, verbatim");
+  assert.ok(direct[0].body.message.text.includes("https://www.facebook.com/ebram55"), "the admin page link rides along");
 });
 
 test("e2e /botcake: get-code question starts the flow at the phone step", async () => {

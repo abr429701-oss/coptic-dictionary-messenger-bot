@@ -1463,8 +1463,10 @@ export default {
               if (senderId != null) await recordMessengerSearch(env, senderId, faq.word);
               return messengerSearchPlan(env, faq.word, senderId);
             }
-            if (faq.intent === "translatePhrase") {
-              // Already a direct answer ("الخاصية دي غير متاحة").
+            if (faq.intent === "translatePhrase" || faq.intent === "codeError") {
+              // Already a direct answer: translatePhrase ("الخاصية دي
+              // غير متاحة") and codeError (the user's exact words +
+              // his Facebook page link, Messenger only).
               return { texts: [{ text: faq.answer }], voiceUrl: null, faqReply: true };
             }
             // DIRECT ENTRY: enter the flow, reusing the parity flow
@@ -1478,9 +1480,12 @@ export default {
               // level's existing cert flow (ask for the code).
               const plan = await messengerParity.handleText(senderId, "/cert");
               if (plan) return { ...plan, faqReply: true };
-            } else if (faq.intent === "learning") {
+            } else if (faq.intent === "learning" || faq.intent === "oralQuiz" || faq.intent === "electronicExam") {
               // The level choice itself; the bare 1/2 reply opens
               // that level's lessons (existing level-menu behavior).
+              // oralQuiz / electronicExam enter the SAME learning part
+              // — distinct intents only so each can be tested on its
+              // own (user order 4 Dec 2026).
               const plan = await messengerParity.handleText(senderId, "/learn");
               if (plan) return { ...plan, faqReply: true };
             } else if (faq.intent === "getcode") {
