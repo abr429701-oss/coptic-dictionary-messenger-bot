@@ -1,15 +1,16 @@
-// /share direct send (25 Nov 2026): the v2 launch announcement (~2,900
-// chars) + poster image + closing share-ask line. The Botcake envelope
-// only carries three capped text chunks, so the flow would truncate the
-// announcement — the Worker sends the announcement chunks first, then the
-// image, then the closing line, directly (awaited), and clears the
-// envelope so the flow sends nothing (no double). Same pattern as the
-// word-card / name-completion / get-code direct sends.
+// /share direct send (Dec 2026): the v2 launch announcement (3,371
+// chars, in paragraph-boundary chunks) + poster image + closing
+// share-ask line. The Botcake envelope only carries three capped text
+// chunks, so the flow would truncate the announcement — the Worker sends
+// the announcement chunks first, then the image, then the closing line,
+// directly (awaited), and clears the envelope so the flow sends nothing
+// (no double). Same pattern as the word-card / name-completion /
+// get-code direct sends.
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
-import { SHARE_POSTER_URL } from "../src/messenger-parity.js";
+import { SHARE_POSTER_URL, SHARE_TEXT, SHARE_CLOSING_TEXT, splitShareText } from "../src/messenger-parity.js";
 
 const BOTCAKE_SECRET = "test-secret";
 const PAGE_TOKEN = "test-page-token";
@@ -101,7 +102,10 @@ test("/share: announcement text first, then poster image, then closing share-ask
   assert.equal(images.length, 1, "exactly one direct image send");
   assert.equal(images[0].body.message.attachment.payload.url, SHARE_POSTER_URL, "image is the R2 poster");
   const direct = directTextSends(calls);
-  assert.equal(direct.length, 2, "exactly two direct texts: the short announcement in one bubble + the closing line");
+  const chunks = splitShareText(SHARE_TEXT);
+  assert.equal(direct.length, chunks.length + 1, "direct texts: one per announcement chunk + the closing line");
+  assert.equal(direct.slice(0, -1).map((d) => d.body.message.text).join("\n\n"), SHARE_TEXT, "chunks rejoin to the verbatim announcement");
+  assert.equal(direct[direct.length - 1].body.message.text, SHARE_CLOSING_TEXT, "last direct text is the closing line");
   const allDirect = direct.map((d) => d.body.message.text).join("\n");
   assert.match(allDirect, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u, "direct texts carry the announcement opening");
   assert.match(allDirect, /https:\/\/is\.gd\/copticdictionary/u, "direct texts carry the app link");

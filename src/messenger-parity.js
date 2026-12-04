@@ -497,7 +497,7 @@ export function mainMenuText() {
     "3. 🎓 الشهادة — الحصول على شهادة مستوى",
     "4. 🔑 الرقم الكودي — الحصول على الرقم الكودي",
     "5. ❓ مساعدة — عرض الأوامر",
-    "6. 🔗 روابط المنصات — روابط التطبيق والموقع والبوتات",
+    "6. 📢 إعلان النسخة الثانية — إعلان إطلاق النسخة الثانية",
     "7. 📣 مشاركة الإعلان — إعلان إطلاق النسخة الثانية",
     "8. ✍️ اكتب اسمك بالقبطية",
   ].join("\n"));
@@ -509,7 +509,7 @@ export const MAIN_MENU_ITEMS = [
   { type: "certmenu", label: "🎓 الشهادة", payload: "learn|certmenu" },
   { type: "getcode", label: "🔑 الرقم الكودي", payload: "learn|getcode" },
   { type: "help", label: "❓ مساعدة", payload: "learn|help" },
-  { type: "links", label: "🔗 روابط المنصات", payload: "learn|links" },
+  { type: "links", label: "📢 إعلان النسخة الثانية", payload: "learn|links" },
   { type: "share", label: "📣 مشاركة الإعلان", payload: "learn|share" },
   { type: "copticname", label: "✍️ اكتب اسمك بالقبطية", payload: "learn|copticname" },
 ];
@@ -521,7 +521,7 @@ export function parityWelcomeText() {
     "الأوامر:",
     "/learn — تعلم اللغة القبطية من بوت منفصل",
     "/learnhere — تعلم اللغة القبطية هنا",
-    "/links — روابط المنصات (التطبيق والموقع والبوتات)",
+    "/links — إعلان النسخة الثانية",
     "/share — مشاركة إعلان النسخة الثانية",
     "/copticname — اكتب اسمك بالحروف القبطية",
     "/cert — الحصول على الشهادة",
@@ -541,7 +541,7 @@ export function parityHelpText() {
     "/cert — الشهادة",
     "القائمة:",
     "/learnhere — تعلم اللغة القبطية هنا",
-    "/links — روابط المنصات (التطبيق والموقع والبوتات)",
+    "/links — إعلان النسخة الثانية",
     "/share — مشاركة إعلان النسخة الثانية",
     "/copticname — اكتب اسمك بالحروف القبطية",
     "/start — بدء الاستخدام",
@@ -550,28 +550,14 @@ export function parityHelpText() {
   ].join("\n"));
 }
 
-// Cross-platform links (same text in all three bots): the app, the
-// website, and the Telegram / Messenger / WhatsApp doors. Plain text,
-// verbatim — no bold markers, no HTML, no direction marks — so the
-// reply is byte-identical in every bot. Deliberately NOT passed
-// through directLines: the lines' first strong character is Arabic,
-// so they render on the correct side as-is.
-export const LINKS_TEXT = [
-  "🔗 روابط القاموس القبطي Ⲭⲏⲙⲓ",
-  "📲 التطبيق (أندرويد): https://is.gd/copticdictionary",
-  "🌐 الموقع الإلكتروني: https://copticdictionry.neocities.org/",
-  "📱 تيليجرام: https://t.me/Coptic_Dictionary_bot",
-  "💬 ماسنجر: https://m.me/Copticdictionary",
-  "🟢 واتساب: https://wa.me/message/WSYPILDL7WV7C1",
-].join("\n");
 
 // /share — إعلان إطلاق النسخة الثانية (نص طويل + صورة البوستر).
-// النص حرفيًا كما كتبه المستخدم؛ الصورة مرفوعة على R2. مثل LINKS_TEXT،
-// لا يمر عبر directLines: أول حرف قوي في السطور عربي، فتظهر كما هي.
-export const SHARE_POSTER_URL = "https://pub-e39b5be260724e0ea1bbf6a7db089987.r2.dev/poster-v9.jpg";
+// النص حرفيًا كما كتبه المستخدم (ملف الإعلان الكامل، 3,371 حرف)؛
+// الصورة مرفوعة على R2.
+export const SHARE_POSTER_URL = "https://pub-e39b5be260724e0ea1bbf6a7db089987.r2.dev/poster-v10.jpg";
 export const SHARE_TEXT = `إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق Ⲭⲏⲙⲓ | Coptic Dictionary 😍🎉
 
-بعد إطلاق النسخة الأولى التجريبية، يُسعدنا أن نقدم لكم النسخة الثانية من القاموس القبطي الناطق Ⲭⲏⲙⲓ، بإصدار أكثر تطوراً وشمولاً، يضم حوالي 17,000 كلمة متنوعة، إلى جانب مجموعة من المميزات والإضافات الجديدة التي تهدف إلى تسهيل تعلم اللغة القبطية والبحث في مفرداتها.
+بعد إطلاق النسخة الأولى التجريبية، يُسعدنا أن نقدم لكم النسخة الثانية من القاموس القبطي الناطق Ⲭⲏⲙⲓ، بإصدار أكثر تطورًا وشمولًا، يضم حوالي 17,000 كلمة متنوعة، إلى جانب مجموعة كبيرة من المميزات والإضافات الجديدة التي تهدف إلى تسهيل تعلم اللغة القبطية والبحث في مفرداتها.
 
 📚 أبرز إمكانيات ومميزات القاموس:
 
@@ -581,104 +567,116 @@ export const SHARE_TEXT = `إطلاق النسخة الثانية من تطبي�
 
 🔹 واجهة بحث سهلة وسريعة: إمكانية البحث عن الكلمات والوصول إلى معانيها من خلال واجهة استخدام بسيطة وميسرة.
 
-🔹 دعم منصات متعددة: إمكانية استخدام القاموس من خلال تطبيق الأندرويد أو الموقع الإلكتروني أو بوتات تيليجرام وماسنجر.
+🔹 دعم منصات وأنظمة تشغيل متعددة: أصبح بإمكانكم استخدام القاموس من خلال مجموعة متنوعة من الأجهزة والأنظمة، سواء الهواتف أو أجهزة الكمبيوتر، بالإضافة إلى الموقع الإلكتروني وبوتات المحادثة.
 
-📱 ميزة خاصة بتطبيق الأندرويد: من أبرز المميزات التي ينفرد بها تطبيق الأندرويد إمكانية تحميل الملفات الصوتية والاحتفاظ بها على جهازك، لتتمكن من الاستماع إلى نطق الكلمات القبطية في أي وقت، حتى دون الحاجة إلى الاتصال بالإنترنت، وذلك بعد تحميلها لأول مرة، وهذه الميزة متاحة داخل تطبيق الأندرويد، لتمنح مستخدميه تجربة مختلفة عن استخدام القاموس من خلال البوتات.
+📱 ميزة خاصة بتطبيق الأندرويد:
+
+من أبرز المميزات التي ينفرد بها تطبيق الأندرويد إمكانية تحميل الملفات الصوتية والاحتفاظ بها على جهازك، لتتمكن من الاستماع إلى نطق الكلمات القبطية في أي وقت، حتى دون الحاجة إلى الاتصال بالإنترنت، وذلك بعد تحميلها لأول مرة.
+
+وهذه الميزة متاحة داخل تطبيق الأندرويد، لتمنح مستخدميه تجربة مختلفة عن استخدام القاموس من خلال البوتات.
 
 🎧 والأفضل من ذلك أن الحجم الإجمالي للملفات الصوتية لا يتجاوز 40 ميجابايت فقط!
 
 ⚠️ تنويه مهم: القاموس مرجع لغوي متخصص في عرض معاني الكلمات المفردة، وليس أداة لترجمة الجمل والنصوص الكاملة.
 
 📖 إضافة قسم جديد: الكتاب المقدس 😍
+
 إضافة قسم مميز للكتاب المقدس، يتيح الاطلاع على نصوصه وترجماته باللغات المختلفة، وفي مقدمتها اللغة القبطية، إلى جانب لغات أخرى مثل السريانية واليونانية والعبرية والإنجليزية. 😍
 
-🔔 نظام الإشعارات اليومية😍
-إضافة مجموعة متنوعة من الإشعارات اليومية وإشعارات المناسبات، ومن أبرزها إشعار الكلمة القبطية اليومية، بهدف تعزيز التعلم المستمر والتفاعل مع اللغة والتراث القبطي، ولتعمل هذه الميزة لديك، قُم بتفعيل الاشعارات للتطبيق.
+🔔 نظام الإشعارات اليومية 😍
+
+إضافة مجموعة متنوعة من الإشعارات اليومية وإشعارات المناسبات، ومن أبرزها إشعار الكلمة القبطية اليومية، بهدف تعزيز التعلم المستمر والتفاعل مع اللغة والتراث القبطي.
+
+ولكي تعمل هذه الميزة لديكم، يُرجى تفعيل الإشعارات الخاصة بالتطبيق.
 
 ✨ تحسينات وإضافات جديدة
+
 العديد من التحسينات والتطويرات والمميزات الإضافية التي ندعوكم لاكتشافها بأنفسكم!
 
-📱 طرق استخدام القاموس القبطي Ⲭⲏⲙⲓ:
+━━━━━━━━━━━━━━━━━━
 
-1️⃣ تطبيق الأندرويد:
+📱 طرق استخدام القاموس القبطي الناطق Ⲭⲏⲙⲓ:
+
+أصبح القاموس متاحًا الآن على مجموعة متنوعة من الأنظمة والأجهزة، بالإضافة إلى بوتات المحادثة، لتسهيل الوصول إليه واستخدامه من أي مكان! 😍
+
+1️⃣ تطبيق الأندرويد (Android):
 https://is.gd/copticdictionary
 
-2️⃣ الموقع الإلكتروني:
+2️⃣ تطبيق الآيفون (iOS):
+https://copticdictionry.neocities.org/iphone
+
+🎬 فيديو شرح تثبيت تطبيق الآيفون:
+https://is.gd/khmi_iphone_vid
+
+3️⃣ تطبيق الويندوز (Windows):
+https://is.gd/khmi_windows
+
+4️⃣ تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها):
+https://is.gd/khmi_mac_m1
+
+5️⃣ تطبيق الماك بمعالجات Intel:
+https://is.gd/khmi_mac_intel
+
+6️⃣ تطبيق لينكس (Linux):
+https://is.gd/khmi_linux
+
+7️⃣ الموقع الإلكتروني:
 https://copticdictionry.neocities.org/
 
-3️⃣ بوت تيليجرام للقاموس:
+8️⃣ بوت تيليجرام للقاموس:
 https://t.me/Coptic_Dictionary_bot
 
-4️⃣ بوت ماسنجر للقاموس:
+9️⃣ بوت واتساب للقاموس:
+https://wa.me/message/WSYPILDL7WV7C1
+
+🔟 بوت ماسنجر للقاموس:
 https://m.me/Copticdictionary
 
-📚 وأيضاً بوت تعلم اللغات القديمة: يمكنكم أيضاً الاستفادة من بوت مخصص لتعلم اللغة القبطية والهيروغليفية واليونانية:
+📚 وأيضًا بوت تعلم اللغات القديمة:
+
+يمكنكم الاستفادة من بوت مخصص لتعلم اللغة القبطية والهيروغليفية واليونانية:
 https://t.me/Coptic2_bot
 
-وندعوكم لمشاركة هذا العمل مع جميع أحبائكم وأصدقائكم والمهتمين باللغة القبطية والتراث المصري القديم، للمساهمة في نشر المعرفة وإيصال هذا المشروع إلى أكبر عدد ممكن من المهتمين، حتى تعم الفائدة😍❤️
+━━━━━━━━━━━━━━━━━━
+
+❤️ ساهموا في نشر المعرفة!
+
+ندعوكم لمشاركة هذا العمل مع جميع أحبائكم وأصدقائكم والمهتمين باللغة القبطية والتراث المصري القديم، للمساهمة في نشر المعرفة وإيصال هذا المشروع إلى أكبر عدد ممكن من المهتمين، حتى تعم الفائدة. 😍❤️
 
 ━━━━━━━━━━━━━━━━━━
-وإذا تعذر عليك تحميل نسخة القاموس للاندرويد أو لديك أي استفسار، يمكنك التواصل مع مبرمج القاموس من خلال الواتساب: https://wa.me/@Ebram_El_masry أو من خلال التيليجرام: https://telegram.me/Abraam55 وسيتم ارسال لك نسخة ملف الـ APK جاهزة للتثبيت المباشر😍
 
 Ebram Merzik
-ⲬⲎⲘⲒ | COPTIC DICTIONARY`;
 
-// /share — النسخة المختصرة (1,705 حرف) لماسنجر فقط: الإعلان الكامل
-// ~2,900 حرف ولا يدخل في رسالة ماسنجر واحدة (الحد 2000 حرف — جرّبناه
-// حي 25 نوفمبر 2026 ورفضته ميتا بالخطأ 100). تيليجرام وواتساب
-// يبقيان على النص الكامل SHARE_TEXT. وافق عليها المستخدم 25 نوفمبر 2026.
-export const SHARE_TEXT_SHORT = `إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق Ⲭⲏⲙⲓ | Coptic Dictionary 😍🎉
-
-يُسعدنا أن نقدم لكم النسخة الثانية من القاموس القبطي الناطق Ⲭⲏⲙⲓ، بإصدار أكثر تطوراً وشمولاً، يضم حوالي 17,000 كلمة متنوعة.
-
-📚 أبرز إمكانيات ومميزات القاموس:
-
-🔹 قاعدة بيانات موسّعة: حوالي 17,000 كلمة قبطية متنوعة.
-🔹 النطق الصوتي للكلمات: استمع إلى نطق المفردات القبطية وتعلمها بصورة عملية.
-🔹 واجهة بحث سهلة وسريعة للوصول إلى معاني الكلمات.
-🔹 يعمل على الأندرويد والموقع الإلكتروني وبوتات تيليجرام وماسنجر.
-
-📱 ميزة خاصة بتطبيق الأندرويد: حمّل الملفات الصوتية واحتفظ بها على جهازك، واستمع إلى نطق الكلمات في أي وقت حتى دون إنترنت، بعد تحميلها لأول مرة.
-
-🎧 الحجم الإجمالي للملفات الصوتية لا يتجاوز 40 ميجابايت فقط!
-
-⚠️ تنويه مهم: القاموس مرجع لغوي لمعاني الكلمات المفردة، وليس أداة لترجمة الجمل والنصوص الكاملة.
-
-📖 قسم جديد: الكتاب المقدس 😍 — نصوصه وترجماته بالقبطية والسريانية واليونانية والعبرية والإنجليزية.
-
-🔔 إشعارات يومية😍 — ومن أبرزها إشعار الكلمة القبطية اليومية، فعّل إشعارات التطبيق لتصلك كل يوم.
-
-📱 طرق استخدام القاموس القبطي Ⲭⲏⲙⲓ:
-
-1️⃣ تطبيق الأندرويد: https://is.gd/copticdictionary
-2️⃣ الموقع الإلكتروني: https://copticdictionry.neocities.org/
-3️⃣ بوت تيليجرام: https://t.me/Coptic_Dictionary_bot
-4️⃣ بوت ماسنجر: https://m.me/Copticdictionary
-
-📚 بوت تعلم اللغات القديمة (القبطية والهيروغليفية واليونانية):
-https://t.me/Coptic2_bot
-
-شاركوا هذا العمل مع أحبائكم وأصدقائكم والمهتمين باللغة القبطية والتراث المصري القديم، حتى تعم الفائدة😍❤️
-
-━━━━━━━━━━━━━━━━━━
-إذا تعذر عليك تحميل نسخة القاموس للأندرويد أو لديك أي استفسار، تواصل مع مبرمج القاموس واتساب: https://wa.me/@Ebram_El_masry أو تيليجرام: https://telegram.me/Abraam55، وسيتم إرسال نسخة ملف الـ APK جاهزة للتثبيت المباشر😍
-
-Ebram Merzik
-ⲬⲎⲘⲒ | COPTIC DICTIONARY`;
+ⲬⲎⲘⲒ | COPTIC DICTIONARY
+`;
 
 // Messenger caps a text message at 2000 chars; split the announcement
-// at line boundaries into <=1900-char pieces.
-function splitShareText(text, max = 1900) {
-  const lines = String(text ?? "").split("\n");
+// at paragraph boundaries (blank lines) into <=1900-char pieces — a
+// safety margin under Meta's cap (proven live 25 Nov 2026 that 2000+
+// is rejected with error 100). Joining the chunks with "\n\n" returns
+// the verbatim text, so no paragraph is ever cut or lost. A single
+// paragraph longer than max (never expected in the announcement) is
+// hard-sliced so no chunk ever exceeds the cap.
+export function splitShareText(text, max = 1900) {
+  const paragraphs = String(text ?? "").split("\n\n").filter((p) => p !== "");
   const chunks = [];
   let cur = "";
-  for (const line of lines) {
-    const add = cur ? "\n" + line : line;
+  const push = (piece) => {
+    const add = cur ? "\n\n" + piece : piece;
     if (cur && cur.length + add.length > max) {
       chunks.push(cur);
-      cur = line;
+      cur = piece;
     } else {
       cur += add;
+    }
+  };
+  for (const paragraph of paragraphs) {
+    if (paragraph.length <= max) {
+      push(paragraph);
+      continue;
+    }
+    for (let i = 0; i < paragraph.length; i += max) {
+      push(paragraph.slice(i, i + max));
     }
   }
   if (cur) chunks.push(cur);
@@ -688,15 +686,16 @@ function splitShareText(text, max = 1900) {
 // /share — السطر الختامي بعد الصورة: دعوة النشر والمشاركة.
 export const SHARE_CLOSING_TEXT = "نرجو منك نشر ومشاركة البوست السابق في صفحتك وجروباتك ولكل احبائك ليستفيد الجميع من هذا العمل الضخم ❤️❤️😍";
 
-// The /botcake handler sends this plan directly (announcement, then
-// the image, then the closing line) — the envelope only carries three
-// capped chunks, so the flow would truncate the announcement. The LAST
-// text is the closing line, sent after the image. The announcement here
-// is the SHORT version (fits one Messenger bubble, < 2000 chars).
+// The /botcake handler sends this plan directly (announcement chunks,
+// then the image, then the closing line) — the envelope only carries
+// three capped chunks, so the flow would truncate the announcement.
+// The LAST text is the closing line, sent after the image. The
+// announcement is the FULL text (3,371 chars) split at paragraph
+// boundaries into <=1900-char chunks — no condensed version.
 export function sharePlan() {
   return {
     shareReply: true,
-    texts: [SHARE_TEXT_SHORT, SHARE_CLOSING_TEXT].map((text) => ({ text })),
+    texts: [...splitShareText(SHARE_TEXT), SHARE_CLOSING_TEXT].map((text) => ({ text })),
     voiceUrl: null,
     attachments: [{ type: "image", url: SHARE_POSTER_URL }],
   };
@@ -2566,7 +2565,7 @@ export function createMessengerParity(deps = {}) {
       if (item.type === "certmenu") return certLevelPickerPlan(senderId, state);
       if (item.type === "getcode") return beginGetCodeFlow(senderId, state);
       if (item.type === "help") return textPlan(parityHelpText());
-      if (item.type === "links") return textPlan(LINKS_TEXT);
+      if (item.type === "links") return sharePlan();
       if (item.type === "share") return sharePlan();
       if (item.type === "copticname") return beginCopticNameFlow(senderId, state);
       return textPlan("⚠️ اختيار غير معروف.");
@@ -4121,7 +4120,7 @@ export function createMessengerParity(deps = {}) {
           await commit(senderId, state, { ...clearFlows });
           return mainMenuPlan(senderId, state);
         case "links":
-          return textPlan(LINKS_TEXT);
+          return sharePlan();
         case "share":
           return sharePlan();
         case "copticname": {
@@ -4326,7 +4325,7 @@ export function createMessengerParity(deps = {}) {
       return textPlan("🔍 أرسل الكلمة التي تريد البحث عنها.");
     }
     if (raw === "learn|help") return textPlan(parityHelpText());
-    if (raw === "learn|links") return textPlan(LINKS_TEXT);
+    if (raw === "learn|links") return sharePlan();
     if (raw === "learn|share") return sharePlan();
     return null;
   }

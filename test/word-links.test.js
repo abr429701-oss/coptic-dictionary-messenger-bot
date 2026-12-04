@@ -1,11 +1,13 @@
-// /links, word share links, and word_<id> deep links — POST /botcake
-// round-trips (the live Botcake path), plus the /menu wiring for /links.
-// No live network: the Send API (typing indicator) is stubbed, the DO
-// store is the same in-memory UserStore fake messenger.test.js uses.
+// /links runs the same /share flow (Dec 2026), word share links, and
+// word_<id> deep links — POST /botcake round-trips (the live Botcake
+// path), plus the /menu wiring for /links. No live network: the Send
+// API (typing indicator) is stubbed, the DO store is the same in-memory
+// UserStore fake messenger.test.js uses.
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
-import { LINKS_TEXT } from "../src/messenger-parity.js";
+import { MESSENGER_SEND_URL } from "../src/messenger.js";
+import { SHARE_TEXT, SHARE_CLOSING_TEXT, SHARE_POSTER_URL, splitShareText } from "../src/messenger-parity.js";
 import records from "../data/dictionary.json" with { type: "json" };
 
 const BOTCAKE_SECRET = "test-botcake-secret";
@@ -18,7 +20,7 @@ const AGAPETOS_SHARE = `🔗 شارك الكلمة: https://m.me/Copticdictionar
 const NO_RESULT_TEXT = "لا توجد نتائج حالياً لهذه الكلمة.";
 
 function botcakeEnv() {
-  return { BOTCAKE_SECRET, USERS: fakeKv() };
+  return { BOTCAKE_SECRET, MESSENGER_PAGE_TOKEN: "test-page-token", USERS: fakeKv() };
 }
 
 // A Botcake env with the test user already registered, so word searches
@@ -77,28 +79,74 @@ async function postBotcake(body, envOverride) {
 
 const envelopeText = (envelope) => [envelope.text, envelope.text2, envelope.text3].filter(Boolean).join("\n");
 
-test("/links returns all five cross-platform links exactly", async () => {
-  const envelope = await postBotcake({ psid: SENDER_ID, text: "/links" }, botcakeEnv());
-  assert.equal(envelopeText(envelope), LINKS_TEXT);
-  assert.ok(envelopeText(envelope).includes("https://is.gd/copticdictionary"), "app link");
-  assert.ok(envelopeText(envelope).includes("https://copticdictionry.neocities.org/"), "website link");
-  assert.ok(envelopeText(envelope).includes("https://t.me/Coptic_Dictionary_bot"), "telegram link");
-  assert.ok(envelopeText(envelope).includes("https://m.me/Copticdictionary"), "messenger link");
-  assert.ok(envelopeText(envelope).includes("https://wa.me/message/WSYPILDL7WV7C1"), "whatsapp link");
-  assert.ok(!envelopeText(envelope).includes("<b>"), "no bold markers");
-  const hasDirectionMarks = [...envelopeText(envelope)].some((ch) => ch === "\u200E" || ch === "\u200F");
-  assert.ok(!hasDirectionMarks, "no direction marks");
+// Record the Worker's direct Send API calls (the /links + /share flow
+// direct-sends the announcement chunks, poster and closing line, and
+// clears the envelope — like botcake-share-direct.test.js).
+function recordingFetch(calls) {
+  return async (url, options = {}) => {
+    let body = null;
+    try { body = JSON.parse(options.body ?? "null"); } catch { body = null; }
+    calls.push({ url: String(url), body });
+    return Response.json({ recipient_id: SENDER_ID, message_id: "mid.test-1" });
+  };
+}
+
+async function postBotcakeRecorded(body, envOverride) {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = recordingFetch(calls);
+  try {
+    const response = await worker.fetch(new Request("https://bot.test/botcake", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-botcake-secret": BOTCAKE_SECRET },
+      body: JSON.stringify(body),
+    }), envOverride);
+    assert.equal(response.status, 200);
+    return { envelope: await response.json(), calls };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+// The /links + /share flow, asserted on the recorded direct sends:
+// announcement chunks first, then the poster image, then the closing
+// line — and the envelope cleared so the flow sends nothing.
+function assertShareFlow({ envelope, calls }) {
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.image_url, "", "envelope image cleared after direct send");
+  const texts = calls.filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string");
+  const images = calls.filter((c) => c.url === MESSENGER_SEND_URL && c.body?.message?.attachment?.type === "image");
+  assert.deepEqual(texts.map((t) => t.body.message.text), [...splitShareText(SHARE_TEXT), SHARE_CLOSING_TEXT], "announcement chunks, then the closing line");
+  assert.equal(images.length, 1, "exactly one direct image send");
+  assert.equal(images[0].body.message.attachment.payload.url, SHARE_POSTER_URL, "image is the R2 poster v10");
+  const firstImageAt = calls.indexOf(images[0]);
+  const firstTextAt = calls.indexOf(texts[0]);
+  const closingAt = calls.indexOf(texts[texts.length - 1]);
+  assert.ok(firstTextAt < firstImageAt, "announcement text sent before the image");
+  assert.ok(firstImageAt < closingAt, "image sent before the closing line");
+}
+
+test("/links runs the /share flow: full announcement chunks + poster + closing, envelope cleared", async () => {
+  const result = await postBotcakeRecorded({ psid: SENDER_ID, text: "/links" }, botcakeEnv());
+  assertShareFlow(result);
+  const allDirect = result.calls
+    .filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string")
+    .map((c) => c.body.message.text).join("\n");
+  assert.match(allDirect, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u, "direct texts carry the announcement opening");
+  assert.match(allDirect, /https:\/\/is\.gd\/copticdictionary/u, "direct texts carry the app link");
+  assert.match(allDirect, /Ebram Merzik/u, "direct texts carry the signature");
+  assert.match(allDirect, /نرجو منك نشر ومشاركة البوست السابق/u, "direct texts end with the share-ask line");
 });
 
-test("/menu lists روابط المنصات, and picking it (number 6 or payload) returns /links", async () => {
+test("/menu lists إعلان النسخة الثانية, and picking it (number 6 or payload) runs the /share flow", async () => {
   const envOverride = botcakeEnv();
   const menu = await postBotcake({ psid: SENDER_ID, text: "/menu" }, envOverride);
-  assert.ok(envelopeText(menu).includes("6. 🔗 روابط المنصات"), "menu lists the links item");
+  assert.ok(envelopeText(menu).includes("6. 📢 إعلان النسخة الثانية"), "menu lists the announcement item");
   assert.ok(!envelopeText(menu).includes("شارك الكلمة"), "menu carries no share line");
-  const byNumber = await postBotcake({ psid: SENDER_ID, text: "6" }, envOverride);
-  assert.equal(envelopeText(byNumber), LINKS_TEXT);
-  const byPayload = await postBotcake({ psid: SENDER_ID, text: "", payload: "learn|links" }, envOverride);
-  assert.equal(envelopeText(byPayload), LINKS_TEXT);
+  const byNumber = await postBotcakeRecorded({ psid: SENDER_ID, text: "6" }, envOverride);
+  assertShareFlow(byNumber);
+  const byPayload = await postBotcakeRecorded({ psid: SENDER_ID, text: "", payload: "learn|links" }, envOverride);
+  assertShareFlow(byPayload);
 });
 
 test("a word card carries the share line with its m.me ref link", async () => {

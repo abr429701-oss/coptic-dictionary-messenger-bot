@@ -19,8 +19,8 @@ import {
   parityWelcomeText,
   mainMenuText,
   sharePlan,
+  splitShareText,
   SHARE_TEXT,
-  SHARE_TEXT_SHORT,
   SHARE_POSTER_URL,
   SHARE_CLOSING_TEXT,
   adminMenuText,
@@ -671,28 +671,62 @@ test("command displays: Arabic lines sit right (RLM), English/command lines sit 
 });
 
 // ---------------------------------------------------------------------------
-// /share — v2 launch announcement + poster
+// /share — v2 launch announcement + poster (full text, chunked)
 // ---------------------------------------------------------------------------
 
-test("/share plan: poster image attachment + the short announcement in ONE bubble, closing line last; listed in menu, /start and /help", () => {
+test("/share plan: full announcement in paragraph-boundary chunks + poster image, closing line last; listed in menu, /start and /help", () => {
   const plan = sharePlan();
   assert.equal(plan.shareReply, true, "the /botcake handler direct-sends this plan");
   assert.deepEqual(plan.attachments, [{ type: "image", url: SHARE_POSTER_URL }]);
-  assert.match(SHARE_POSTER_URL, /r2\.dev\/poster-v9\.jpg/u, "poster is the R2 upload");
-  // Messenger-only short version: the full announcement (~2,900 chars)
-  // cannot fit one bubble (Meta's cap is 2000 — proven live 25 Nov 2026).
-  assert.deepEqual(plan.texts.map((t) => t.text), [SHARE_TEXT_SHORT, SHARE_CLOSING_TEXT], "one announcement bubble, then the closing line");
-  assert.ok(SHARE_TEXT_SHORT.length < 2000, "short announcement fits one Messenger bubble");
-  assert.ok([...SHARE_TEXT_SHORT].length < 2000, "short announcement fits by code points too");
-  assert.ok(SHARE_TEXT.length > 2000, "the full announcement stays over the cap (Telegram/WhatsApp keep it)");
-  assert.match(SHARE_TEXT_SHORT, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u);
-  assert.match(SHARE_TEXT_SHORT, /https:\/\/is\.gd\/copticdictionary/u);
+  assert.match(SHARE_POSTER_URL, /r2\.dev\/poster-v10\.jpg/u, "poster is the R2 upload");
+  // Full announcement (3,371 chars) cannot fit one bubble (Meta's cap
+  // is 2000 — proven live 25 Nov 2026), so it goes out in chunks split
+  // at paragraph boundaries; joining them returns the verbatim text.
+  const chunks = splitShareText(SHARE_TEXT);
+  assert.deepEqual(plan.texts.map((t) => t.text), [...chunks, SHARE_CLOSING_TEXT], "announcement chunks, then the closing line");
+  assert.ok(chunks.length >= 2, "the full announcement needs more than one bubble");
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 1900, "each chunk stays under the 1900-char safety margin");
+    assert.ok([...chunk].length <= 2000, "each chunk fits Messenger's 2000-char cap by code points too");
+  }
+  assert.equal(chunks.join("\n\n"), SHARE_TEXT, "chunks rejoin to the verbatim announcement, nothing lost or added");
+  assert.ok(SHARE_TEXT.length > 2000, "the full announcement stays over the cap (Telegram/WhatsApp keep it whole)");
+  // New v2 text markers (verbatim from the user's file): tanwin spelling,
+  // the full platform list, and the signature.
+  assert.match(SHARE_TEXT, /إطلاق النسخة الثانية من تطبيق القاموس القبطي الناطق/u);
+  assert.match(SHARE_TEXT, /تطورًا/u);
+  assert.match(SHARE_TEXT, /مجموعة كبيرة/u);
+  assert.match(SHARE_TEXT, /https:\/\/copticdictionry\.neocities\.org\/iphone/u);
+  assert.match(SHARE_TEXT, /https:\/\/is\.gd\/khmi_windows/u);
+  assert.match(SHARE_TEXT, /https:\/\/is\.gd\/khmi_mac_m1/u);
+  assert.match(SHARE_TEXT, /https:\/\/is\.gd\/khmi_mac_intel/u);
+  assert.match(SHARE_TEXT, /https:\/\/is\.gd\/khmi_linux/u);
+  assert.match(SHARE_TEXT, /https:\/\/wa\.me\/message\/WSYPILDL7WV7C1/u);
+  assert.match(SHARE_TEXT, /https:\/\/m\.me\/Copticdictionary/u);
+  assert.match(SHARE_TEXT, /Ebram Merzik/u);
+  assert.equal(SHARE_CLOSING_TEXT, "نرجو منك نشر ومشاركة البوست السابق في صفحتك وجروباتك ولكل احبائك ليستفيد الجميع من هذا العمل الضخم ❤️❤️😍", "closing line byte-identical");
   const menu = mainMenuText();
   assert.match(menu, /7\. 📣 مشاركة الإعلان — إعلان إطلاق النسخة الثانية/u, "/share is menu item 7");
   const welcome = parityWelcomeText();
   assert.ok(welcome.split("\n").some((l) => l === "\u200E/share — مشاركة إعلان النسخة الثانية"), "/start lists /share");
   const help = parityHelpText();
   assert.ok(help.split("\n").some((l) => l === "\u200E/share — مشاركة إعلان النسخة الثانية"), "/help lists /share");
+});
+
+// /links runs the SAME flow as /share (Dec 2026): the full announcement
+// chunks + poster + closing line — no separate short links text anymore.
+test("/links runs the same /share flow: full announcement chunks + poster + closing; menu item relabelled", async () => {
+  const parity = makeParity();
+  const plan = await parity.handleText(USER_PSID, "/links");
+  assert.deepEqual(plan, sharePlan(), "/links returns exactly the /share plan");
+  assert.equal(plan.shareReply, true, "/links rides the Worker's direct send, like /share");
+  const menu = mainMenuText();
+  assert.match(menu, /6\. 📢 إعلان النسخة الثانية — إعلان إطلاق النسخة الثانية/u, "/links is menu item 6 with the new label");
+  assert.match(menu, /7\. 📣 مشاركة الإعلان — إعلان إطلاق النسخة الثانية/u, "/share stays item 7");
+  const welcome = parityWelcomeText();
+  assert.ok(welcome.split("\n").some((l) => l === "\u200E/links — إعلان النسخة الثانية"), "/start lists /links with the new label");
+  const help = parityHelpText();
+  assert.ok(help.split("\n").some((l) => l === "\u200E/links — إعلان النسخة الثانية"), "/help lists /links with the new label");
 });
 
 // ---------------------------------------------------------------------------
