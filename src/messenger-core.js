@@ -84,10 +84,14 @@ export function normalize(value) {
 
 export function normalizeUncached(value) {
   const text = String(value ?? "");
-  if (PLAIN_ASCII.test(text)) return text.toLowerCase().replace(/\s+/gu, " ").trim();
+  // Punctuation is stripped (to a space, like toTokens) on both the query
+  // and the record side, so a word typed with a mark attached ("سلام؟",
+  // "peace?") normalizes to the bare word. Letters and digits are kept.
+  if (PLAIN_ASCII.test(text)) return text.toLowerCase().replace(/[\p{P}]/gu, " ").replace(/\s+/gu, " ").trim();
   let out = text.normalize("NFKC").toLowerCase();
   if (MARK_CHARS.test(out)) out = out.replace(MARK_CHARS_ALL, "");
   if (FOLD_CHARS.test(out)) out = out.replace(FOLD_CHARS_ALL, (char) => FOLD_MAP[char] ?? "");
+  out = out.replace(/[\p{P}]/gu, " ");
   return out.replace(/\s+/gu, " ").trim();
 }
 
@@ -618,7 +622,12 @@ export function localDictionaryCandidates(word, limit = 8) {
       const cell = normalize(values[column]);
       if (!cell) continue;
       if (cell === wanted) { pushCandidate(exact, index, column, values, "exact", 0); break; }
-      if (cell.includes(wanted) || wanted.includes(cell)) {
+      // `wanted.includes(cell)` lets a phrase query match a record whose
+      // field is a word inside it. Guard it to cells of 4+ chars:
+      // punctuation stripping exposes short fragments ("[ere]" -> "ere",
+      // "[al]" -> "al") that are substrings of almost any longer word
+      // and would otherwise flood the partials with junk matches.
+      if (cell.includes(wanted) || (cell.length >= 4 && wanted.includes(cell))) {
         const score = Math.abs(cell.length - wanted.length);
         pushCandidate(partial, index, column, values, "partial", score);
       } else {

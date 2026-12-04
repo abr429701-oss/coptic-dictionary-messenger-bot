@@ -18,10 +18,15 @@ const MARKS = /[\u0300-\u036f\u064b-\u065f\u0670\u06d6-\u06ed]/gu;
 const PLAIN_ASCII = /^[\x20-\x5f\x61-\x7e]*$/u;
 function normalize(value) {
   const text = String(value ?? "");
-  if (PLAIN_ASCII.test(text)) return text.toLowerCase().replace(/\s+/gu, " ").trim();
+  // Punctuation is stripped (to a space) in both paths, so a word typed
+  // with a mark attached ("سلام؟", "peace?") normalizes to the bare word,
+  // exactly like the main normalize in messenger-core.js. Letters and
+  // digits are kept.
+  if (PLAIN_ASCII.test(text)) return text.toLowerCase().replace(/[\p{P}]/gu, " ").replace(/\s+/gu, " ").trim();
   return text.normalize("NFKC").toLowerCase()
     .replace(MARKS, "").replace(/`/gu, "")
     .replace(/[أإآٱ]/gu, "ا").replace(/ى/gu, "ي")
+    .replace(/[\p{P}]/gu, " ")
     .replace(/\s+/gu, " ").trim();
 }
 function splitMeaning(value) {

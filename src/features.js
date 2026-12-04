@@ -10,12 +10,16 @@ import audioManifest from "../data/audio-manifest.json" with { type: "json" };
 // Local normalization (self-contained; features.js must not import index.js)
 // ---------------------------------------------------------------------------
 const MARKS = /[\u0300-\u036f\u064b-\u065f\u0670\u06d6-\u06ed]/gu; // jinkim + Arabic diacritics
+// Punctuation is stripped (to a space) so a word typed with a mark
+// attached ("سلام؟", "peace?") normalizes to the bare word, exactly like
+// the main normalize in messenger-core.js. Letters and digits are kept.
 function normalize(value) {
   return String(value ?? "")
     .normalize("NFKC").toLowerCase()
     .replace(MARKS, "")
     .replace(/`/gu, "")
     .replace(/[أإآٱ]/gu, "ا").replace(/ى/gu, "ي")
+    .replace(/[\p{P}]/gu, " ")
     .replace(/\s+/gu, " ").trim();
 }
 const COPTIC_RE = /[\u2C80-\u2CFF]/u;

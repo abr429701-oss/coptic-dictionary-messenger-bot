@@ -292,7 +292,12 @@ test("botcake: a search pick with a message id reacts (word card)", async () => 
   seedNamedUser(kv);
   const calls = [];
   // Search first (list, no reaction), then pick #1 (card, reaction).
-  await postBotcake({ psid: SENDER_ID, text: "ⲁⲅⲁⲡⲏⲧⲟⲥ", message_id: MID }, kv, calls);
+  // The query is the "ⲁⲅⲁⲡⲏ" prefix, not the full headword: since the
+  // Dec 2026 punctuation fix, the exact headword "ⲁⲅⲁⲡⲏⲧⲟⲥ" resolves
+  // to its single card directly (its old "list" was 1 real word padded
+  // with 12 single-letter alphabet records matched as substrings), so it
+  // no longer exercises the list path; the prefix still lists several.
+  await postBotcake({ psid: SENDER_ID, text: "ⲁⲅⲁⲡⲏ", message_id: MID }, kv, calls);
   assert.ok(!calls.some((c) => c.url.includes("/reactions")), "the suggestion list does not react");
   calls.length = 0;
   const { envelope } = await postBotcake({ psid: SENDER_ID, text: "1", message_id: MID }, kv, calls);

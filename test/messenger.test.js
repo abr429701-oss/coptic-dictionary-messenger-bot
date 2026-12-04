@@ -6,6 +6,7 @@ import { createHmac } from "node:crypto";
 import worker, { localDictionaryCandidates, UserStore, planToBotcakeEnvelope } from "../src/index.js";
 import { buildGetCodeReply, buildGetCodeWhatsAppUrl } from "../src/getcode.js";
 import { suggestSimilar } from "../src/new-features.js";
+import { quickLookup } from "../src/features.js";
 import {
   verifyMessengerSignature,
   plainTextCard,
@@ -560,6 +561,55 @@ test("messenger same-spelling exact matches in several rows open the card", asyn
   const text = calls[1].payload.message.text;
   assert.ok(text.includes("ⲁⲃⲁϫⲏⲓⲛⲓ"));
   assert.doesNotMatch(text, /^اختر من الاقتراحات التالية:/u, "same word, several rows: card, not list");
+});
+
+test("messenger search: a word typed with a punctuation mark finds the same word as the bare word", async () => {
+  // User report 4 Dec 2026: "سلام؟" / "سلام!" did not find "سلام" — the
+  // marked query degraded to a fuzzy hit on the wrong word (ⲙⲁⲛⲕⲟⲩ
+  // "سِلاح") instead of ⲁⲥⲡⲁⲥⲙⲟⲥ. Punctuation is stripped during
+  // normalization, on the query side and the record side alike, so the
+  // marked query resolves exactly like the bare word.
+  const bare = localDictionaryCandidates("سلام", 10);
+  assert.ok(bare.ok);
+  const barePairs = bare.candidates.map((c) => [c.row, c.matchType]);
+  for (const marked of ["سلام؟", "سلام!", "سلام.", "سلام،", "سلام؛", "سَلَام"]) {
+    const result = localDictionaryCandidates(marked, 10);
+    assert.deepEqual(result.candidates.map((c) => [c.row, c.matchType]), barePairs, `${marked} must match exactly like سلام`);
+  }
+  assert.equal(quickLookup("سلام؟")?.coptic, quickLookup("سلام")?.coptic);
+  assert.equal(quickLookup("سلام!")?.coptic, quickLookup("سلام")?.coptic);
+  // Coptic headword with a mark attached.
+  const bareCoptic = localDictionaryCandidates("ⲁⲅⲁⲡⲏ", 10);
+  assert.deepEqual(
+    localDictionaryCandidates("ⲁⲅⲁⲡⲏ؟", 10).candidates.map((c) => [c.row, c.matchType]),
+    bareCoptic.candidates.map((c) => [c.row, c.matchType]),
+  );
+  assert.equal(quickLookup("ⲁⲅⲁⲡⲏ؟")?.coptic, quickLookup("ⲁⲅⲁⲡⲏ")?.coptic);
+  // English (plain-ASCII fast path) too: "peace?" must not fuzzy-match peach.
+  assert.deepEqual(
+    localDictionaryCandidates("peace?", 10).candidates.map((c) => [c.row, c.matchType]),
+    localDictionaryCandidates("peace", 10).candidates.map((c) => [c.row, c.matchType]),
+  );
+  // Full round-trip: the marked query sends the same list as the bare word.
+  const bareCalls = await sendMessengerText("سلام");
+  const markedCalls = await sendMessengerText("سلام؟");
+  assert.equal(markedCalls[1].payload.message.text, bareCalls[1].payload.message.text);
+  // The list shows Arabic meaning labels, not Coptic headwords: it must
+  // list سلام meanings, not the سِلاح fuzzy hit the bug used to open.
+  assert.ok(markedCalls[1].payload.message.text.includes("سلام"), "marked query must list سلام meanings");
+});
+
+test("messenger search: a bare punctuation mark finds nothing and does not crash", async () => {
+  for (const mark of ["؟", "!", ".", "،"]) {
+    const result = localDictionaryCandidates(mark, 10);
+    assert.equal(result.ok, false, `${mark} must not match`);
+    assert.equal(result.candidates.length, 0);
+    assert.equal(quickLookup(mark), null);
+    assert.deepEqual(suggestSimilar(mark, 3), []);
+    const calls = await sendMessengerText(mark);
+    const text = calls.map((c) => c.payload?.message?.text ?? "").join("\n");
+    assert.match(text, /لا توجد نتائج/u, `${mark} must reach the no-result text`);
+  }
 });
 
 test("messenger list order: labels starting with the query come first", async () => {
