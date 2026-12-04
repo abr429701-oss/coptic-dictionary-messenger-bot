@@ -47,6 +47,22 @@
 // No button or command is ever invented: every pointer below names a
 // command/button that exists on the platform the caller serves.
 //
+// MULTILINGUAL (user order 4 Dec 2026): the same intents understand
+// English, German and French — the bots serve users worldwide. Latin
+// text is folded in normalizeFaqText (case-insensitive, diacritics
+// stripped: «télécharger» = «telecharger», «où» = «ou», «möchte» =
+// «mochte», ß → ss), and every Latin rule below mirrors its Arabic
+// one. ANSWERS STAY IN ARABIC exactly as approved — only the triggers
+// are multilingual. A bare single word never matches in any language
+// (dictionary lookup).
+//
+// NAME-NEED (user order 4 Dec 2026, live example «محتاج اسم مينا»):
+// a want/need/send verb + «اسم»/name is a name ask even with no
+// «اكتب» and no «بالقبطي» — the matcher only needs to MATCH the
+// intent, not extract the name. Guardrail: the word after the name
+// must not be a thing («عايز اسم الدرس» / "the name of the lesson" /
+// «der Name der Lektion» is not a person).
+//
 // Pure module: no imports, no I/O — unit-tested in test/faq.test.js.
 
 export const FAQ_ANSWERS = {
@@ -54,8 +70,10 @@ export const FAQ_ANSWERS = {
   learning: "اكتب الأمر /learnhere واختار المستوى الأول — 17 درس، والتاني 10 دروس",
   botinfo: "اكتب الأمر /start وهتلاقي كل اللي البوت بيعمله",
   download: "اكتب الأمر /links وهتلاقي روابط التحميل لكل الأجهزة",
-  certificate: "من قائمة المستوى اضغط على زر الشهادة واكتب الرقم الكودي",
-  keyboard: "اضغط على زر ⌨️ الكيبورد القبطي في القائمة",
+  certificate: "اكتب الأمر /learnhere واختار الشهادة واكتب الرقم الكودي",
+  // Telegram-only (never sent on Messenger). Worded with «اختار»,
+  // never «اضغط»: the user's rule is type the command, then choose.
+  keyboard: "اختار زر ⌨️ الكيبورد القبطي من القائمة",
   name: "اكتب الأمر /copticname واكتب الاسم",
   translatePhrase: "الخاصية دي غير متاحة",
 };
@@ -74,6 +92,13 @@ const MARK_CHARS_RE = /[̀-ͯؐ-ًؚ-ٰٟۖ-ۭـ]/gu;
 
 export function normalizeFaqText(value) {
   let out = String(value ?? "").normalize("NFKC").toLowerCase();
+  // Latin diacritic folding (user order, all three bots): ß → ss,
+  // then NFKD + strip combining marks, so «télécharger» and
+  // «telecharger», «où» and «ou», «möchte» and «mochte» all match.
+  // Arabic is unaffected: its precomposed letters (أ/إ/ؤ/ئ) decompose
+  // to base letter + mark, and the mark is stripped by MARK_CHARS_RE
+  // below exactly as before.
+  out = out.replace(/ß/gu, "ss").normalize("NFKD").replace(/[̀-ͯ]/gu, "");
   out = out
     .replace(/[٠-٩]/gu, (d) => String(d.charCodeAt(0) - 0x660))
     .replace(/[۰-۹]/gu, (d) => String(d.charCodeAt(0) - 0x6f0));
@@ -106,14 +131,95 @@ function tokenSet(tokens) {
   for (const token of tokens) {
     set.add(token);
     set.add(strippedToken(token));
+    // Typo-tolerant forms: «الكوود» also adds «الكود», «coode» also
+    // adds «code» — the matcher below checks both sides collapsed.
+    const c = collapseRepeats(token);
+    set.add(c);
+    set.add(strippedToken(c));
   }
   return set;
+}
+
+// Sloppy typing: collapse runs of a repeated letter («الكوود» →
+// «الكود», «اتعلمم» → «اتعلم», «learrn» → «learn»). Used ONLY for
+// matching KEY intent words — never for dictionary words (extraction
+// still uses the raw tokens).
+function collapseRepeats(token) {
+  return token.replace(/(.)\1+/gu, "$1");
+}
+
+// One-letter typo in a Latin KEY word («cdoe» for «code», «leran»
+// for «learn», «certifcate» for «certificate»): Damerau-Levenshtein
+// distance ≤ 1 (one substitution, insertion, deletion or adjacent
+// transposition). Latin only, words of 4+ letters — short words and
+// Arabic are never fuzzy-matched, so dictionary lookups stay exact.
+function oneEditAway(a, b) {
+  if (a === b) return true;
+  if (!/^[a-z]+$/u.test(a) || !/^[a-z]+$/u.test(b)) return false;
+  if (a.length < 4 || b.length < 4) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  if (a.length === b.length) {
+    const diffs = [];
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diffs.push(i);
+    if (diffs.length === 1) return true;
+    // Adjacent transposition: exactly two neighbouring diffs, swapped.
+    return (
+      diffs.length === 2 &&
+      diffs[1] === diffs[0] + 1 &&
+      a[diffs[0]] === b[diffs[1]] &&
+      a[diffs[1]] === b[diffs[0]]
+    );
+  }
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < short.length && j < long.length) {
+    if (short[i] === long[j]) { i++; j++; continue; }
+    if (skipped) return false;
+    skipped = true;
+    j++;
+  }
+  return true;
+}
+
+// Distinctive Latin key words that may carry a one-letter typo.
+// Deliberately NOT «start»/«teach»/«name»: «stars», «reach» and
+// «same» are one edit away and are ordinary words.
+const EDIT1_LATIN_WORDS = new Set([
+  "code", "learn", "lesson", "lessons", "level", "levels",
+  "certificate", "certificat", "zertifikat", "download", "coptic",
+  "koptisch", "copte", "lernen", "apprendre", "lektion", "lektionen",
+  "lecon", "lecons", "niveau", "niveaux", "telecharger",
+  "herunterladen", "application", "unterricht", "aussprache",
+]);
+
+// Typo-tolerant key-word check: exact, repeat-collapsed, or (Latin
+// distinctive words only) one edit away.
+function hasKeyWord(set, word) {
+  if (set.has(word)) return true;
+  if (set.has(collapseRepeats(word))) return true;
+  if (!EDIT1_LATIN_WORDS.has(word)) return false;
+  for (const token of set) {
+    if (oneEditAway(token, word)) return true;
+  }
+  return false;
+}
+
+// Typo-tolerant prefix check («تعللم» still starts with «تعلم»).
+function startsWithKey(stem, prefix) {
+  return stem.startsWith(prefix) || collapseRepeats(stem).startsWith(collapseRepeats(prefix));
 }
 
 function hasPhrase(normalized, phrase) {
   // The phrase literal must be normalized the same way (e.g. "وظائف"
   // folds to "وظايف" in the text, so the raw literal would never hit).
-  return ` ${normalized} `.includes(` ${normalizeFaqText(phrase)} `);
+  // A repeat-collapsed retry covers sloppy typing inside a phrase
+  // («الرقم الكوودي» still contains «الرقم الكودي»).
+  const n = ` ${normalized} `;
+  const p = ` ${normalizeFaqText(phrase)} `;
+  if (n.includes(p)) return true;
+  return ` ${collapseRepeats(normalized)} `.includes(` ${collapseRepeats(normalizeFaqText(phrase))} `);
 }
 
 // ---------------------------------------------------------------------------
@@ -126,11 +232,21 @@ const TRANSLATE_PREFIXES = ["ا", "ه", "ب", "ي", "ت", "ن"];
 // or a prefixed form (اترجم/هترجم/بترجم/يترجم/تترجم/نترجم). "المترجم"
 // (the translator, a noun) must NOT count: stripping its leading ا
 // leaves "لمترجم", which does not start with "ترجم".
+// Latin verbs (already normalized: ü→u, é→e, ß→ss): EN
+// translate/translates/translation, DE übersetzen/Übersetzung, FR
+// traduire/traduction. A bare Latin verb ("translate" with 0 content
+// words) is A8 exactly like bare "ترجم".
 export function isTranslateVerbToken(token) {
   if (token.startsWith("ترجم")) return true;
   if (token.length > 4 && TRANSLATE_PREFIXES.includes(token[0])) {
     return token.slice(1).startsWith("ترجم");
   }
+  if (
+    token.startsWith("translat") ||
+    token.startsWith("ubersetz") ||
+    token.startsWith("tradui")
+  ) return true;
+  if (token === "traduction") return true;
   return false;
 }
 
@@ -147,6 +263,30 @@ const NON_CONTENT = new Set([
   // Request framing, not words to translate ("عايز اترجم جمله" asks
   // for a sentence, it does not ask to translate "عايز").
   "عايز", "عايزه", "عاوز", "عاوزه", "ازاي", "ازاى", "كيف", "ممكن",
+  // Latin non-content words for the translate count: articles,
+  // function words, generic request words and language names (all
+  // normalized). "name"/"nom"/"namen" are deliberately NOT here:
+  // "translate my name" must reach the name intent, not the
+  // dictionary — "my"/"mon"/"mein" below are stripped instead.
+  "this", "that", "the", "a", "an", "sentence", "sentences", "text", "texts",
+  "phrase", "phrases", "word", "words", "please", "into", "to", "in", "from",
+  "for", "me", "my", "it", "how", "do", "you", "can", "i", "want", "say",
+  "your", "his", "her",
+  "diesen", "dieser", "dieses", "diese", "den", "der", "die", "das", "satz",
+  "satze", "texte", "wort", "worter", "bitte", "mir", "mich", "ins", "im",
+  "auf", "aus", "von", "zu", "nach", "einen", "eine", "einem", "einer",
+  "meinen", "meine", "mein", "dein", "deinen",
+  "cette", "ce", "cet", "ces", "phrase", "texte", "mot", "textes", "mots", "moi", "sil", "vous",
+  "plait", "le", "la", "les", "un", "une", "des", "du", "de", "au", "aux",
+  "dans", "pour", "je", "tu", "il", "mon", "ma", "ton", "ta", "mes", "son", "sa", "en",
+  "coptic", "koptisch", "copte", "arabic", "english", "french", "german",
+  "arabisch", "englisch", "franzosisch", "deutsch", "arabe", "anglais",
+  "francais", "allemand",
+  // German adjective forms of the language names («ins Koptische»,
+  // «auf Deutsch»): still not words to translate.
+  "koptische", "koptischen", "koptischer", "koptischem",
+  "arabische", "arabischen", "englische", "englischen",
+  "franzosische", "franzosischen", "deutsche", "deutschen",
 ]);
 const LANGUAGE_TOKENS = new Set([
   "عربي", "انجليزي", "فرنسي", "الماني", "قبطي",
@@ -213,9 +353,59 @@ function extractMeaningWord(tokens) {
   // neither, so it still falls through untouched).
   const hasYaniWord =
     tokens.includes("يعني") && (tokens.includes("كلمه") || tokens.includes("اعرف"));
-  if (!hasMeaning && !hasKnowWord && !hasYaniWord) return null;
+  if (!hasMeaning && !hasKnowWord && !hasYaniWord) return extractMeaningWordLatin(tokens);
   const content = tokens.filter((t) => !MEANING_FRAMING.has(t));
   return content.length === 1 ? content[0] : null;
+}
+
+// Latin: «what does X mean» / «what is the meaning of X» /
+// «was bedeutet X» / «was heißt X auf Koptisch» / «que signifie X» /
+// «c'est quoi X» / «que veut dire X» — same rule as Arabic: exactly
+// one content word → search it; 0 or 2+ → null (fall through, other
+// intents unchanged). A learn-verb («learn» / «lernen» /
+// «apprendre») is NOT a meaning word: «what does learn mean» behaves
+// like Arabic «يعني ايه تعلم» and reaches the learning intent. An
+// identity question («what is the code» / «c'est quoi le code» /
+// «was ist der Code») about a bot feature is not a meaning question
+// either: the word is left for the intents (get-code / certificate /
+// download / learning / bot-info).
+const MEANING_LEARN_WORDS = new Set(["learn", "lernen", "apprendre"]);
+const MEANING_IDENTITY_WORDS = new Set([
+  "code", "certificate", "certificat", "zertifikat",
+  "app", "application", "anwendung",
+  "lesson", "lessons", "lektion", "lektionen", "lecon", "lecons", "cours", "kurs", "kurse",
+  "bot", "robot",
+]);
+const MEANING_FRAMING_LATIN = new Set([
+  "what", "does", "do", "is", "mean", "means", "meaning", "of", "the", "a", "an",
+  "in", "coptic", "arabic", "english", "french", "german", "word", "my",
+  "it", "that", "this",
+  "was", "bedeutet", "heisst", "auf", "koptisch", "das", "die", "der", "den", "wort", "ist", "es",
+  "que", "signifie", "veut", "dire", "quoi", "est", "c", "ce", "ca", "cela",
+  "le", "la", "les", "un", "une", "en", "copte", "arabe", "mot", "il", "elle",
+]);
+
+function extractMeaningWordLatin(tokens) {
+  const hasEn = tokens.includes("mean") || tokens.includes("means") || tokens.includes("meaning");
+  const hasDe = tokens.includes("bedeutet") || tokens.includes("heisst");
+  const hasFr =
+    tokens.includes("signifie") ||
+    tokens.includes("quoi") ||
+    (tokens.includes("veut") && tokens.includes("dire"));
+  const hasQuestion =
+    tokens.includes("what") || tokens.includes("was") ||
+    tokens.includes("que") || tokens.includes("quoi");
+  if (!hasQuestion || (!hasEn && !hasDe && !hasFr)) return null;
+  const content = tokens.filter((t) => !MEANING_FRAMING_LATIN.has(t));
+  if (content.length !== 1) return null;
+  const word = content[0];
+  if (MEANING_LEARN_WORDS.has(word)) return null;
+  const isIdentity =
+    tokens.includes("quoi") ||
+    (tokens.includes("what") && tokens.includes("is") && !tokens.includes("mean") && !tokens.includes("meaning")) ||
+    (tokens.includes("was") && tokens.includes("ist") && !tokens.includes("bedeutet") && !tokens.includes("heisst"));
+  if (isIdentity && MEANING_IDENTITY_WORDS.has(word)) return null;
+  return word;
 }
 
 // ---------------------------------------------------------------------------
@@ -228,21 +418,83 @@ const QUESTION_WORDS = new Set([
   // «الكود ضاع مني» / «نسيت الكود» / «الكود مش شغال» / «الشهادة
   // بتطلع امتى»: loss, forgetting, brokenness and timing are question
   // context for the code and the certificate.
-  "ضاع", "نسيت", "مش", "بتطلع", "امتي",
+  "ضاع", "ضاعت", "ضايع", "ضايعه", "نسيت", "مش", "بتطلع", "امتي", "راحت", "اتمسحت",
+  // Statements phrased as facts («الكود مش راضي يطلع»، «الشهادة لسه
+  // مطلعتش»، «مفيش كود»، «الكود اتمسح») are complaints/questions in
+  // disguise: still/yet, must, gone, wiped.
+  "لسه", "لسا", "لازم", "اجباري", "ليه", "مفيش", "مافيش", "فيش", "راح", "اتمسح",
+  // Other Arabic dialects (users are worldwide, not only Egyptian):
+  // Levantine/Gulf/Maghrebi want/how/where words — «بدي الكود»,
+  // «أريد الكود», «وين الكود», «كيفاش نتعلم», «شلون أتعلم», «شنو الكود».
+  "بدي", "اريد", "ابغي", "ابغى", "بغيت", "وين", "كيفاش", "شلون", "شنو",
 ]);
 
 function matchGetcode(tokens, normalized) {
   const set = tokenSet(tokens);
-  if (set.has("رقم") && set.has("كودي")) return true;
-  if (set.has("get") && set.has("code")) return true;
+  if (hasKeyWord(set, "رقم") && hasKeyWord(set, "كودي")) return true;
+  if (hasKeyWord(set, "get") && hasKeyWord(set, "code")) return true;
   if (tokens.includes("getcode")) return true;
+  const hasQuestionAr = tokens.some((t) => QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)));
   // "كود" with question context (عايز/ازاي/احصل/ينفع/غلط ...).
-  if ((set.has("كود") || set.has("كودي")) && tokens.some((t) => QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)))) return true;
-  return hasPhrase(normalized, "رقم كودي");
+  if ((hasKeyWord(set, "كود") || hasKeyWord(set, "كودي")) && hasQuestionAr) return true;
+  // Code-switching: «الكود code», «عايز code» — an Arabic question
+  // word + the English keyword is still a code question, and naming
+  // the code in both languages at once is one too.
+  if (hasKeyWord(set, "code") && hasQuestionAr) return true;
+  if (hasKeyWord(set, "كود") && hasKeyWord(set, "code")) return true;
+  // Missing spaces: «عايزالكود» — «كود» inside a fused token, with a
+  // question word fused in or beside it.
+  if (
+    tokens.some((t) => t.includes("كود")) &&
+    tokens.some((t) => QUESTION_WORDS_SUBSTR.some((w) => t.includes(w)))
+  ) return true;
+  if (hasPhrase(normalized, "رقم كودي")) return true;
+  // Latin: «code» + a question/problem word («how do I get the
+  // code», «I forgot my code», «my code is wrong», «where is my
+  // code», «the code doesn't work», «wie bekomme ich den Code»,
+  // «ich habe meinen Code vergessen», «der Code funktioniert nicht»,
+  // «comment obtenir le code», «j'ai oublié mon code», «le code ne
+  // fonctionne pas», «où est mon code»).
+  if (hasKeyWord(set, "code") && tokens.some((t) => CODE_QUESTION_LATIN.has(t))) return true;
+  return false;
 }
+
+// Question words as substrings, for fused tokens («عايزالكود»).
+const QUESTION_WORDS_SUBSTR = [
+  "عايز", "عاوز", "ازاي", "ازاى", "كيف", "فين", "احصل", "اجيب",
+  "ينفع", "غلط", "اطلع", "اعمل", "استلم", "ضاع", "نسيت", "بدي", "اريد", "وين",
+];
+
+// Latin question/problem words for the code («what»/«quoi»/«was»
+// cover «what is the code» / «c'est quoi le code» / «was ist der
+// Code» — identity questions the meaning extractor leaves alone).
+const CODE_QUESTION_LATIN = new Set([
+  "how", "get", "got", "forgot", "forget", "forgotten", "wrong", "where",
+  "work", "works", "working", "doesnt", "doesn", "dont", "lost", "find",
+  "need", "want", "give", "send", "receive", "incorrect", "invalid",
+  "expired", "reset", "remember", "missing", "what", "quoi",
+  "wie", "bekomme", "bekommen", "vergessen", "funktioniert", "nicht",
+  "wo", "falsch", "verloren", "brauche", "mochte", "was", "geht",
+  "comment", "obtenir", "oublie", "fonctionne", "ou", "marche", "perdu",
+  "besoin", "recuperer", "renvoyer", "faux", "envoyer",
+  // Statements as facts: «my code still hasn't arrived».
+  "still", "yet", "arrived", "arrive",
+]);
 
 function matchLearning(tokens, normalized) {
   const set = tokenSet(tokens);
+  // Learning ANOTHER language is not this bot's lessons («عايز اتعلم
+  // انجليزي»): no match unless Coptic is named too.
+  const otherLang =
+    hasKeyWord(set, "انجليزي") || hasKeyWord(set, "فرنسي") || hasKeyWord(set, "الماني") ||
+    hasKeyWord(set, "عربي") || hasKeyWord(set, "اسباني") ||
+    hasKeyWord(set, "english") || hasKeyWord(set, "french") || hasKeyWord(set, "german") ||
+    hasKeyWord(set, "arabic") || hasKeyWord(set, "spanish") || hasKeyWord(set, "italian");
+  const hasCopticWord =
+    hasKeyWord(set, "قبطي") || hasKeyWord(set, "coptic") ||
+    hasKeyWord(set, "koptisch") || hasKeyWord(set, "copte");
+  if (otherLang && !hasCopticWord) return false;
+  if (tokens.includes("learnhere")) return true;
   if (
     hasPhrase(normalized, "قواعد نطق") ||
     hasPhrase(normalized, "قواعد النطق") ||
@@ -252,20 +504,76 @@ function matchLearning(tokens, normalized) {
   ) return true;
   for (const token of tokens) {
     const stem = strippedToken(token);
+    // Dialect verb prefixes: «نتعلم» (we/I learn), «بتعلم»، «يتعلم»،
+    // «تتعلم», «هتعلم» — one leading letter off still starts with تعلم.
+    const destemmed = stem.length > 4 ? stem.slice(1) : stem;
     if (
       stem === "اتعلم" || stem === "تعلم" || stem === "دروس" || stem === "درس" ||
       stem === "مستويات" || stem === "مستوي" || stem === "مستوى" ||
-      stem === "ابدا" || stem === "ابتدي" ||
-      stem.startsWith("تعلم") || stem.startsWith("اتعلم") ||
-      stem.startsWith("نطق") || stem.startsWith("انطق") || stem.startsWith("اقر")
+      stem === "ابدا" || stem === "ابتدي" || stem === "ابدي" || stem === "ابدء" ||
+      stem === "بدايه" ||
+      startsWithKey(stem, "تعلم") || startsWithKey(stem, "اتعلم") ||
+      startsWithKey(destemmed, "تعلم") || startsWithKey(destemmed, "اتعلم") ||
+      startsWithKey(stem, "درس") || startsWithKey(stem, "دروس") ||
+      startsWithKey(stem, "مستو") ||
+      startsWithKey(stem, "نطق") || startsWithKey(stem, "انطق") || startsWithKey(stem, "اقر")
     ) return true;
+    // Missing spaces: «عايزاتعلم» still contains «اتعلم».
+    if (token.includes("اتعلم") || token.includes("تعلم")) return true;
   }
   // «علمني قبطي»: the teach-stem («علم…») with Coptic/learning context.
   if (
     tokens.some((t) => strippedToken(t).startsWith("علم")) &&
-    (set.has("قبطي") || set.has("تعلم") || set.has("اتعلم") || set.has("دروس") || set.has("درس"))
+    (hasKeyWord(set, "قبطي") || hasKeyWord(set, "تعلم") || hasKeyWord(set, "اتعلم") || hasKeyWord(set, "دروس") || hasKeyWord(set, "درس"))
   ) return true;
-  return set.has("قراءه") && set.has("تعليم");
+  if (hasKeyWord(set, "قراءه") && hasKeyWord(set, "تعليم")) return true;
+  // «انا صفر في القبطي» (a complete beginner), «ايه اول خطوه».
+  if (hasKeyWord(set, "صفر") && hasKeyWord(set, "قبطي")) return true;
+  if (hasKeyWord(set, "خطوه") && hasKeyWord(set, "اول")) return true;
+  // Latin: «I want to learn Coptic» / «how do I start» / «how to
+  // learn» / «teach me Coptic», «ich möchte Koptisch lernen» /
+  // «wie fange ich an» / «Koptisch lernen», «je veux apprendre le
+  // copte» / «comment commencer» / «apprendre le copte» — plus
+  // lessons, levels, beginners and pronunciation in all three.
+  // wordsMatch tolerates repeats and one-letter typos («leran»,
+  // «cdoe»-style slips in the key words only).
+  for (const token of tokens) {
+    if (
+      LATIN_LEARN_WORDS.some((w) => wordsMatch(token, w)) ||
+      startsWithKey(token, "learn") || startsWithKey(token, "lern") ||
+      startsWithKey(token, "apprend") ||
+      startsWithKey(token, "pronounc") || startsWithKey(token, "prononc") ||
+      startsWithKey(token, "aussprech")
+    ) return true;
+  }
+  // «how to read/speak Coptic» / «Koptisch lesen» / «lire le copte».
+  const hasCopticLat = hasKeyWord(set, "coptic") || hasKeyWord(set, "koptisch") || hasKeyWord(set, "copte");
+  if (
+    hasCopticLat &&
+    (hasKeyWord(set, "read") || hasKeyWord(set, "reading") || hasKeyWord(set, "speak") || hasKeyWord(set, "speaking") ||
+      hasKeyWord(set, "lesen") || hasKeyWord(set, "sprechen") || hasKeyWord(set, "lire"))
+  ) return true;
+  return false;
+}
+
+const LATIN_LEARN_WORDS = [
+  "learn", "learning", "learnt", "lernen", "lerne",
+  "teach", "teaching",
+  "lesson", "lessons", "lektion", "lektionen", "lecon", "lecons",
+  "level", "levels", "niveau", "niveaux",
+  "start", "starting", "begin", "beginner", "beginners",
+  "anfanger", "debutant", "debutants",
+  "commencer", "commence", "fange", "anfangen", "anfang",
+  "kurs", "kurse", "cours", "unterricht", "aussprache",
+  "learnhere",
+];
+
+// Typo-tolerant word equality: exact, repeat-collapsed, or (Latin
+// distinctive words only) one edit away.
+function wordsMatch(token, word) {
+  if (token === word) return true;
+  if (collapseRepeats(token) === collapseRepeats(word)) return true;
+  return EDIT1_LATIN_WORDS.has(word) && oneEditAway(token, word);
 }
 
 function matchBotinfo(tokens, normalized) {
@@ -290,34 +598,188 @@ function matchBotinfo(tokens, normalized) {
   if (set.has("بوت") && (set.has("شخص") || set.has("انسان") || set.has("ولا"))) return true;
   if (set.has("اسمك") && (set.has("ايه") || set.has("ما"))) return true;
   if (set.has("بتعمل") && set.has("ايه")) return true;
-  if (set.has("تساعدني") && set.has("ايه")) return true;
+  if (set.has("تساعدني") && (set.has("ايه") || set.has("ممكن"))) return true;
+  // Vague / lost («مش عارف أبدأ منين», «أنا جديد ومش عارف أعمل ايه»,
+  // «أنا تايه», «مش فاهم حاجة», «البوت مش بيرد», «عندي سؤال»):
+  // bot-info is the safe pointer — /start shows everything the bot
+  // does. (Learning runs first, so «الدرس الجديد» still reaches the
+  // lessons, and get-code/certificate run first too.)
+  // «انا جديد» / «ايه الجديد»: the person is new, not the thing —
+  // «فين الاصدار الجديد» is a download question, not bot-info.
+  if (set.has("جديد") && (set.has("انا") || set.has("مش") || set.has("عارف") || set.has("اعمل") || set.has("ايه"))) return true;
+  if (set.has("تايه") || set.has("تايهه")) return true;
+  if ((set.has("فاهم") || set.has("فاهمه")) && set.has("مش")) return true;
+  // Normalized forms: ؤ folds to و and ئ to ي, so «سؤال» is the
+  // token «سوال» and «اسئله» is «اسيله» — the raw spellings would
+  // never match.
+  if (set.has("سوال") || set.has("اسيله")) return true;
+  if (set.has("بوت") && tokens.some((t) => t.includes("يرد"))) return true;
+  // Latin phrases: «what can you do» / «are you a bot or a person» /
+  // «was kannst du» / «bist du ein Bot oder ein Mensch» /
+  // «que peux-tu faire» / «es-tu un robot ou une personne».
+  if (
+    hasPhrase(normalized, "what can you do") ||
+    hasPhrase(normalized, "what do you do") ||
+    hasPhrase(normalized, "are you a bot") ||
+    hasPhrase(normalized, "are you a robot") ||
+    hasPhrase(normalized, "are you human") ||
+    hasPhrase(normalized, "who are you") ||
+    hasPhrase(normalized, "what is your name") ||
+    hasPhrase(normalized, "was kannst du") ||
+    hasPhrase(normalized, "was machst du") ||
+    hasPhrase(normalized, "wer bist du") ||
+    hasPhrase(normalized, "wie heisst du") ||
+    hasPhrase(normalized, "bist du ein bot") ||
+    hasPhrase(normalized, "que peux tu faire") ||
+    hasPhrase(normalized, "que fais tu") ||
+    hasPhrase(normalized, "qui es tu") ||
+    hasPhrase(normalized, "es tu un robot") ||
+    hasPhrase(normalized, "comment tu t appelles")
+  ) return true;
+  if (
+    (hasKeyWord(set, "bot") || hasKeyWord(set, "robot")) &&
+    (hasKeyWord(set, "person") || hasKeyWord(set, "human") || hasKeyWord(set, "mensch") ||
+      hasKeyWord(set, "personne") || hasKeyWord(set, "real") || hasKeyWord(set, "or") ||
+      hasKeyWord(set, "oder") || hasKeyWord(set, "ou"))
+  ) return true;
+  // «what» + «you» + can/do/does: «what can you do» / «what do you
+  // do». «you» is required: «what does it mean» is not a bot-info
+  // question.
+  if (hasKeyWord(set, "what") && hasKeyWord(set, "you") && (hasKeyWord(set, "can") || hasKeyWord(set, "do") || hasKeyWord(set, "does"))) return true;
+  if (hasKeyWord(set, "name") && (hasKeyWord(set, "your") || hasKeyWord(set, "ton") || hasKeyWord(set, "dein"))) return true;
+  if (hasKeyWord(set, "who") && hasKeyWord(set, "you")) return true;
+  if (hasKeyWord(set, "was") && (hasKeyWord(set, "kannst") || hasKeyWord(set, "machst") || hasKeyWord(set, "bist"))) return true;
+  if (hasKeyWord(set, "que") && (hasKeyWord(set, "peux") || hasKeyWord(set, "fais") || hasKeyWord(set, "sais"))) return true;
+  if (hasKeyWord(set, "wer") && hasKeyWord(set, "bist")) return true;
+  if (hasKeyWord(set, "qui") && hasKeyWord(set, "es")) return true;
+  if (hasKeyWord(set, "appelles") || hasKeyWord(set, "appelez") || hasKeyWord(set, "heisst") || hasKeyWord(set, "heissen")) return true;
+  if (hasKeyWord(set, "help") && hasKeyWord(set, "what")) return true;
+  // Vague / lost in EN/DE/FR: «I'm new here», «I'm lost», «I don't
+  // understand», «can you help me», «ich bin neu», «ich verstehe
+  // nicht», «je suis nouveau», «je ne comprends pas», «je suis
+  // perdu», «I have a question» / «ich habe eine Frage».
+  if (hasKeyWord(set, "new") && (hasKeyWord(set, "i") || hasKeyWord(set, "am") || hasKeyWord(set, "here"))) return true;
+  if (hasKeyWord(set, "lost") && (hasKeyWord(set, "i") || hasKeyWord(set, "am"))) return true;
+  if (hasKeyWord(set, "understand") && (hasKeyWord(set, "dont") || hasKeyWord(set, "doesnt") || hasKeyWord(set, "don") || hasKeyWord(set, "not"))) return true;
+  if (hasKeyWord(set, "help") && hasKeyWord(set, "can")) return true;
+  if (hasKeyWord(set, "question")) return true;
+  if (hasKeyWord(set, "neu") && hasKeyWord(set, "bin")) return true;
+  if (hasKeyWord(set, "verstehe") && hasKeyWord(set, "nicht")) return true;
+  if (hasKeyWord(set, "frage") || hasKeyWord(set, "fragen")) return true;
+  if ((hasKeyWord(set, "nouveau") || hasKeyWord(set, "nouvelle")) && (hasKeyWord(set, "suis") || hasKeyWord(set, "je"))) return true;
+  if (hasKeyWord(set, "comprends") && (hasKeyWord(set, "ne") || hasKeyWord(set, "pas"))) return true;
+  if ((hasKeyWord(set, "perdu") || hasKeyWord(set, "perdue")) && (hasKeyWord(set, "suis") || hasKeyWord(set, "je"))) return true;
   return false;
 }
 
 function matchDownload(tokens, normalized) {
   const set = tokenSet(tokens);
-  const verbs = ["تحميل", "تثبيت", "تنزيل", "احمل", "انزل", "حمل", "نزل", "حملت", "انزله", "احمله", "اثبت", "ثبت", "ينزل", "بينزل"];
+  const verbs = ["تحميل", "تثبيت", "تنزيل", "احمل", "انزل", "حمل", "نزل", "حملت", "انزله", "احمله", "اثبت", "ثبت", "ينزل", "بينزل", "احدث", "حدث", "تحديث", "تحديثات"];
   const apps = ["تطبيق", "برنامج", "ابلكيشن", "ايفون", "اندرويد", "ويندوز", "ماك", "لينكس"];
-  const hasVerb = tokens.some((t) => verbs.includes(t) || verbs.includes(strippedToken(t)));
-  const hasApp = tokens.some((t) => apps.includes(t) || apps.includes(strippedToken(t)));
+  const hasVerb = tokens.some((t) => verbs.includes(t) || verbs.includes(strippedToken(t)) || verbs.some((v) => startsWithKey(strippedToken(t), v)));
+  const hasApp = tokens.some((t) => apps.includes(t) || apps.includes(strippedToken(t)) || startsWithKey(strippedToken(t), "تطبيق") || startsWithKey(strippedToken(t), "برنامج"));
   if (hasVerb && hasApp) return true;
   // «عايز لينك التحميل»: a link/URL word + a download word.
   if (
-    (set.has("لينك") || set.has("رابط")) &&
-    (set.has("تحميل") || set.has("تطبيق") || set.has("برنامج"))
+    (hasKeyWord(set, "لينك") || hasKeyWord(set, "رابط")) &&
+    (hasKeyWord(set, "تحميل") || hasKeyWord(set, "تطبيق") || hasKeyWord(set, "برنامج"))
   ) return true;
-  return (
+  if (
     hasPhrase(normalized, "احمل البرنامج") ||
     hasPhrase(normalized, "انزل التطبيق") ||
     hasPhrase(normalized, "تحميل التطبيق")
-  );
+  ) return true;
+  // «فين التحميل» / «وين التحميل»: the download word + a where-word.
+  if (hasKeyWord(set, "تحميل") && (hasKeyWord(set, "فين") || hasKeyWord(set, "وين"))) return true;
+  // Missing spaces: «عايزتحميل التطبيق».
+  if (tokens.some((t) => t.includes("تحميل")) && tokens.some((t) => t.includes("تطبيق") || t.includes("برنامج"))) return true;
+  // Complaints as facts: «التطبيق مش شغال» / «التطبيق مش بيفتح» /
+  // «البرنامج بيقفل» — the fix is a fresh install via /links.
+  // «ايه هو التطبيق» / «فين الاصدار الجديد» name the app too.
+  if (hasApp && tokens.some((t) => ["شغال", "بيفتح", "يفتح", "بيقفل", "بيعلق", "بينزل"].some((w) => strippedToken(t).startsWith(w)))) return true;
+  if (hasApp && (hasKeyWord(set, "ايه") || hasKeyWord(set, "ما")) && !tokens.some((t) => strippedToken(t) === "اسم" || strippedToken(t) === "اسمي")) return true;
+  if (hasKeyWord(set, "اصدار") && !hasKeyWord(set, "شهاده")) return true;
+  // Code-switching: «فين ال download», «عايز ال download» — a
+  // download word + an Arabic question word.
+  const hasQuestionAr = tokens.some((t) => QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)));
+  if (
+    (hasKeyWord(set, "download") || hasKeyWord(set, "telecharger") || hasKeyWord(set, "herunterladen")) &&
+    hasQuestionAr
+  ) return true;
+  // Latin: «how do I download the app» / «I can't download the app»
+  // / «download link», «wie lade ich die App herunter» / «ich kann
+  // die App nicht herunterladen», «comment télécharger
+  // l'application» / «je n'arrive pas à télécharger l'application».
+  // «links» typed bare is the /links command (see matchFaq).
+  const hasVerbLat = tokens.some((t) => DOWNLOAD_VERBS_LATIN.some((v) => wordsMatch(t, v)));
+  const hasAppLat = tokens.some((t) => DOWNLOAD_APPS_LATIN.some((v) => wordsMatch(t, v)));
+  if (hasVerbLat && hasAppLat) return true;
+  if (tokens.includes("links")) return true;
+  if (
+    (hasKeyWord(set, "link") || hasKeyWord(set, "lien")) &&
+    (hasKeyWord(set, "download") || hasKeyWord(set, "telechargement") || hasKeyWord(set, "herunterladen") ||
+      hasKeyWord(set, "app") || hasKeyWord(set, "application"))
+  ) return true;
+  // «is the app free» / «ist die App kostenlos» / «l'application
+  // est-elle gratuite».
+  if (
+    (hasKeyWord(set, "app") || hasKeyWord(set, "application")) &&
+    (hasKeyWord(set, "free") || hasKeyWord(set, "kostenlos") || hasKeyWord(set, "gratuite") || hasKeyWord(set, "gratuit"))
+  ) return true;
+  return false;
 }
+
+const DOWNLOAD_VERBS_LATIN = [
+  "download", "downloaden", "herunterladen", "herunter", "laden", "lade",
+  "installieren", "install", "installer", "update", "aktualisieren",
+  "telecharger", "telecharge", "telechargement",
+];
+const DOWNLOAD_APPS_LATIN = [
+  "app", "application", "anwendung", "programm", "program",
+  "android", "iphone", "ios", "windows", "mac", "linux",
+];
 
 function matchCertificate(tokens) {
   const set = tokenSet(tokens);
-  if (!set.has("شهاده")) return false;
-  return tokens.some((t) => QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)) || strippedToken(t) === "كورس");
+  // «شهادتي» / «شهادتك» / «الشهادات»: the شهاد- stem, not just the
+  // bare noun — «فين شهادتي» is a certificate question.
+  const hasCertAr = tokens.some((t) => startsWithKey(strippedToken(t), "شهاد"));
+  if (hasCertAr) {
+    return tokens.some((t) =>
+      QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)) ||
+      strippedToken(t) === "كورس" || strippedToken(t) === "اصدار" ||
+      startsWithKey(strippedToken(t), "طلع") || startsWithKey(strippedToken(t), "مطلع") ||
+      startsWithKey(strippedToken(t), "يطلع"));
+  }
+  // Missing spaces: «عايزالشهاده» — «شهاده» inside a fused token,
+  // with a question word fused in or beside it.
+  if (
+    tokens.some((t) => t.includes("شهاد")) &&
+    tokens.some((t) => QUESTION_WORDS_SUBSTR.some((w) => t.includes(w)))
+  ) return true;
+  // Latin: «how do I get the certificate» / «I want the
+  // certificate» / «when do I get the certificate», «wie bekomme ich
+  // das Zertifikat» / «ich möchte das Zertifikat», «comment obtenir
+  // le certificat» / «je veux le certificat».
+  // Code-switching: «عايز ال certificate» — an Arabic question word
+  // + the English/French/German keyword.
+  const hasCertLat =
+    hasKeyWord(set, "certificate") || hasKeyWord(set, "certificat") || hasKeyWord(set, "zertifikat");
+  if (!hasCertLat) return false;
+  if (tokens.some((t) => CERT_QUESTION_LATIN.has(t))) return true;
+  return tokens.some((t) => QUESTION_WORDS.has(t) || QUESTION_WORDS.has(strippedToken(t)));
 }
+
+const CERT_QUESTION_LATIN = new Set([
+  "how", "get", "want", "when", "need", "take", "receive", "download",
+  "can", "will", "do", "does", "my", "what", "quoi",
+  "wie", "bekomme", "bekommen", "mochte", "will", "wann", "brauche",
+  "mein", "meinen", "meine", "erhalten", "holen", "was",
+  "comment", "obtenir", "veux", "veut", "quand", "mon", "ma", "avoir",
+  "recevoir", "telecharger",
+  // Statements as facts: «the certificate still hasn't arrived».
+  "still", "yet", "arrived", "arrive",
+]);
 
 function matchKeyboard(tokens, normalized) {
   if (tokens.some((t) => strippedToken(t) === "كيبورد")) return true;
@@ -334,19 +796,133 @@ const NAME_POSSESSIVE = ["اسمي", "اسمه", "اسمها", "اسمك", "ام
 
 function matchName(tokens, normalized) {
   const set = tokenSet(tokens);
+  // Bare «copticname» typed without the slash is the /copticname
+  // command (see matchFaq for the single-token case).
+  if (tokens.includes("copticname")) return true;
   const hasCoptic = set.has("بالقبطي") || hasPhrase(normalized, "بالحروف القبطيه");
-  if (!hasCoptic) return false;
-  // «عايز اسمي بالقبطي» / «اسمي بالقبطي ايه»: a possessive name word
-  // + «بالقبطي» needs no «اكتب».
-  if (NAME_POSSESSIVE.some((w) => set.has(w))) return true;
-  const hasWrite = tokens.some((t) => strippedToken(t).startsWith("اكتب"));
-  if (!hasWrite) return false;
-  const hasNameWord = set.has("اسم") || set.has("اسمي") || set.has("امي") || set.has("اسمى");
-  if (!hasNameWord) return false;
-  return true;
+  if (hasCoptic) {
+    // «عايز اسمي بالقبطي» / «اسمي بالقبطي ايه»: a possessive name word
+    // + «بالقبطي» needs no «اكتب».
+    if (NAME_POSSESSIVE.some((w) => set.has(w))) return true;
+    const hasWrite = tokens.some((t) => strippedToken(t).startsWith("اكتب"));
+    if (hasWrite) {
+      const hasNameWord = set.has("اسم") || set.has("اسمي") || set.has("امي") || set.has("اسمى");
+      if (hasNameWord) return true;
+    }
+  }
+  // Latin, same shape: «write my name in Coptic» / «my name in
+  // Coptic», «schreib meinen Namen auf Koptisch» / «mein Name auf
+  // Koptisch», «écris mon nom en copte» / «mon nom en copte».
+  const hasCopticLat =
+    hasKeyWord(set, "coptic") || hasKeyWord(set, "koptisch") || hasKeyWord(set, "copte");
+  if (hasCopticLat) {
+    const hasNameLat = LATIN_NAME_WORDS.some((w) => hasKeyWord(set, w));
+    if (hasNameLat) {
+      const possessiveLat =
+        (hasKeyWord(set, "my") && hasKeyWord(set, "name")) ||
+        ((hasKeyWord(set, "mon") || hasKeyWord(set, "ma")) && hasKeyWord(set, "nom")) ||
+        ((hasKeyWord(set, "mein") || hasKeyWord(set, "meinen") || hasKeyWord(set, "meine")) &&
+          (hasKeyWord(set, "name") || hasKeyWord(set, "namen")));
+      if (possessiveLat) return true;
+      const hasWriteLat = tokens.some((t) =>
+        t.startsWith("writ") || t.startsWith("schreib") || t.startsWith("ecri"));
+      if (hasWriteLat) return true;
+    }
+  }
+  // Need-a-name: «محتاج اسم مينا» / «عايز اسم جرجس» / «عايز اسمي»,
+  // "I need the name Mina" / "I want my name", «ich brauche den
+  // Namen Mina» / «ich möchte meinen Namen», «je veux mon nom» /
+  // «j'ai besoin du nom Mina» — a want/need/send verb + «اسم»/name,
+  // with no «اكتب» and no Coptic context needed. The word after the
+  // name must not be a thing: «عايز اسم الدرس» / "the name of the
+  // lesson" / «der Name der Lektion» / «le nom de la leçon» is not a
+  // person (function words in between are skipped first).
+  const hasNeedVerb = tokens.some((t) =>
+    NAME_NEED_VERBS.has(t) || NAME_NEED_VERBS.has(strippedToken(t)));
+  if (hasNeedVerb) {
+    for (let i = 0; i < tokens.length; i++) {
+      const stem = strippedToken(tokens[i]);
+      if (!NAME_WORDS_ALL.has(tokens[i]) && !NAME_WORDS_ALL.has(stem)) continue;
+      let j = i + 1;
+      while (j < tokens.length && NAME_SKIP_AFTER.has(tokens[j])) j++;
+      if (j >= tokens.length) return true;
+      const next = strippedToken(tokens[j]);
+      if (NON_PERSON_NOUNS.has(tokens[j]) || NON_PERSON_NOUNS.has(next)) return false;
+      return true;
+    }
+  }
+  // Missing spaces: «عايزاسمي» — one fused token holding both a need
+  // verb and a name word. The thing-name guardrail still applies:
+  // «عايزاسمالدرس» names a lesson, not a person.
+  if (
+    tokens.some((t) => NAME_NEED_SUBSTR.some((v) => t.includes(v))) &&
+    tokens.some((t) => t.includes("اسمي") || t.includes("اسم"))
+  ) {
+    if (tokens.some((t) => NON_PERSON_SUBSTR.some((w) => strippedToken(t).includes(w)))) return false;
+    return true;
+  }
+  return false;
 }
 
+const LATIN_NAME_WORDS = ["name", "nom", "namen"];
+
+const NAME_NEED_VERBS = new Set([
+  "عايز", "عايزه", "عاوز", "عاوزه", "عايزين", "عاوزين",
+  "محتاج", "محتاجه", "محتاجين", "ابعت", "ابعتلي", "هات", "هاتلي",
+  // Dialects: «بدي اسمي», «اريد اسمي», «ابغي اسمي», «بغيت اسمي».
+  "بدي", "اريد", "ابغي", "ابغى", "بغيت",
+  "need", "needs", "want", "wants", "give", "send",
+  "brauche", "brauchst", "braucht", "mochte", "will", "willst", "benotige", "gib", "schick",
+  "veux", "veut", "besoin", "voudrais", "donne", "donnez", "envoie", "envoyez",
+]);
+
+// Substring forms for fused tokens («عايزاسمي»).
+const NAME_NEED_SUBSTR = [
+  "عايز", "عاوز", "محتاج", "ابعت", "هات", "بدي", "اريد", "ابغي", "بغيت",
+];
+const NON_PERSON_SUBSTR = [
+  "درس", "كتاب", "مستو", "تطبيق", "برنامج", "بوت", "شهاد",
+  "لينك", "رابط", "فيديو", "صوره", "صورة",
+];
+
+const NAME_WORDS_ALL = new Set(["اسم", "اسمي", "name", "nom", "namen"]);
+
+const NAME_SKIP_AFTER = new Set([
+  "of", "the", "a", "an", "de", "der", "die", "das", "des", "du",
+  "la", "le", "les", "au", "aux",
+]);
+
+const NON_PERSON_NOUNS = new Set([
+  "درس", "دروس", "كتاب", "كتب", "مستوى", "مستوي", "مستويات", "تطبيق", "برنامج",
+  "بوت", "اغنيه", "اغنية", "ترنيمه", "ترنيمة", "سوره", "سورة", "قناه", "قناة",
+  "صفحه", "صفحة", "موقع", "لينك", "رابط", "فيديو", "صوره", "صورة", "فصل",
+  "جزء", "شهاده", "شهادة", "كود", "كودي", "رقم",
+  "lesson", "lessons", "book", "books", "level", "levels", "app", "application",
+  "program", "bot", "song", "hymn", "chapter", "verse", "video", "picture",
+  "photo", "website", "link", "course", "class",
+  "lektion", "lektionen", "stunde", "buch", "niveau", "stufe", "anwendung",
+  "programm", "lied", "hymne", "kapitel", "vers", "bild", "foto", "kurs",
+  "lecon", "lecons", "livre", "chanson", "chapitre", "verset", "site", "cours",
+  "certificate", "certificat", "zertifikat", "code",
+]);
+
 const COPTIC_LETTER_RE = /[\u2c80-\u2cff\u03e2-\u03ef]/u;
+
+// A fused single token («عايزاتعلم», «عايزالكود», «عايزاسمي») is
+// NOT a bare word: it holds an intent word AND a question/need word
+// in one token. «الكود» / «تعلم» / «اسمي» alone have no second word
+// in them, so they stay bare lookups.
+function isFusedIntentToken(token) {
+  const hasIntentBit =
+    token.includes("اتعلم") || token.includes("تعلم") ||
+    token.includes("كود") || token.includes("شهاد") ||
+    token.includes("تحميل") || token.includes("اسمي") || token.includes("اسم");
+  if (!hasIntentBit) return false;
+  return (
+    NAME_NEED_SUBSTR.some((v) => token.includes(v)) ||
+    QUESTION_WORDS_SUBSTR.some((w) => token.includes(w))
+  );
+}
 
 // Match one FAQ intent for a message. Returns { intent, answer }, or
 // { intent: "translateOneWord" | "meaningWord", word } (no answer — the
@@ -373,9 +949,13 @@ export function matchFaq(value, { includeKeyboard = true } = {}) {
     // searches "سلام" — searching the raw phrase would return
     // nothing). No FAQ answer is ever sent for this intent.
     const word = translateContentWords(raw)[0];
-    // «ترجم اسمي» is a name ask, not a translation: the name intent
-    // owns «اسمي» even when it rides in as a translate content word.
-    if (NAME_POSSESSIVE.includes(word) || NAME_POSSESSIVE.includes(strippedToken(word))) {
+    // «ترجم اسمي» / "translate my name" / «traduis mon nom» is a
+    // name ask, not a translation: the name intent owns «اسمي» /
+    // "name" even when it rides in as a translate content word.
+    if (
+      NAME_POSSESSIVE.includes(word) || NAME_POSSESSIVE.includes(strippedToken(word)) ||
+      LATIN_NAME_WORDS.includes(word)
+    ) {
       return { intent: "name", answer: FAQ_ANSWERS.name };
     }
     return { intent: "translateOneWord", word };
@@ -383,8 +963,38 @@ export function matchFaq(value, { includeKeyboard = true } = {}) {
   // Meaning of a word: «معنى كلمة X» → search X itself.
   const meaningWord = extractMeaningWord(tokens);
   if (meaningWord) return { intent: "meaningWord", word: meaningWord };
-  // GUARDRAIL: a bare single word could be a dictionary lookup.
-  if (tokens.length < 2) return null;
+  // Bare command names without the slash («learnhere», «getcode»,
+  // «copticname», «links», «start» typed as plain words) point to
+  // the command — these are not dictionary words, so they cannot
+  // collide with a lookup. Bare «start» is the /start command
+  // (bot-info); «how do I start» in a longer message still reaches
+  // the learning intent below.
+  if (tokens.length === 1) {
+    const bareCommand = BARE_COMMAND_INTENTS[tokens[0]];
+    if (bareCommand) {
+      return { intent: bareCommand, answer: FAQ_ANSWERS[bareCommand] };
+    }
+    // Single intent-word + question mark («الكود؟», «الشهادة؟»,
+    // «الدروس؟», «التطبيق؟», «code?») is a QUESTION about that thing,
+    // not a dictionary lookup — none of these words is a dictionary
+    // entry. Conservative list only: «سلام؟» stays a lookup, and the
+    // keyboard stays OFF on Messenger («الكيبورد؟» never matches).
+    if (/[؟?]\s*$/u.test(raw)) {
+      const q = QUESTION_MARK_INTENTS[strippedToken(tokens[0])] ?? QUESTION_MARK_INTENTS[tokens[0]];
+      if (q) return { intent: q, answer: FAQ_ANSWERS[q] };
+    }
+  }
+  // GUARDRAIL: a bare single word could be a dictionary lookup —
+  // unless it is a fused token («عايزاتعلم»): the intent word rides
+  // inside a longer token, so it is not a bare word at all, and the
+  // intents below decide it.
+  if (tokens.length < 2) {
+    if (tokens.length === 1 && isFusedIntentToken(tokens[0])) {
+      // Fall through to the intents below.
+    } else {
+      return null;
+    }
+  }
   const normalized = normalizeFaqText(raw);
   if (matchGetcode(tokens, normalized)) return { intent: "getcode", answer: FAQ_ANSWERS.getcode };
   if (matchCertificate(tokens)) return { intent: "certificate", answer: FAQ_ANSWERS.certificate };
@@ -395,6 +1005,31 @@ export function matchFaq(value, { includeKeyboard = true } = {}) {
   if (matchDownload(tokens, normalized)) return { intent: "download", answer: FAQ_ANSWERS.download };
   return null;
 }
+
+// Bare command names typed without the slash → the command's intent.
+const BARE_COMMAND_INTENTS = {
+  getcode: "getcode",
+  learnhere: "learning",
+  copticname: "name",
+  links: "download",
+  start: "botinfo",
+};
+
+// Single intent-word + «؟»/«?» → that intent. Conservative: only the
+// clear intent words; «سلام؟» stays a lookup, «الكيبورد؟» never
+// matches (keyboard is Telegram-only).
+const QUESTION_MARK_INTENTS = {
+  كود: "getcode",
+  شهاده: "certificate",
+  دروس: "learning",
+  درس: "learning",
+  تطبيق: "download",
+  code: "getcode",
+  certificate: "certificate",
+  lessons: "learning",
+  lesson: "learning",
+  app: "download",
+};
 
 // Convenience: the answer text for a message, or null.
 export function faqAnswerFor(value, opts = {}) {
