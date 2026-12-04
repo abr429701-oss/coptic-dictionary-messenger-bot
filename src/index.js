@@ -45,6 +45,7 @@ import {
 } from "./messenger-parity.js";
 import { createDispatchCommands } from "./dispatch-commands.js";
 import { matchFaq } from "./faq.js";
+import { parseEmojiOnly, EMOJI_FALLBACK_TEXT } from "./emoji-reply.js";
 import { copticNameReply } from "./coptic-name.js";
 import { suggestSimilar, recordById, translationInLanguage } from "./new-features.js";
 import {
@@ -65,6 +66,7 @@ import {
   fetchLiveExamPattern,
   localDictionaryCandidates,
   meaningOptions,
+  splitMeaning,
   UI_TEXT,
   formatRecord,
   uiTextFor,
@@ -108,6 +110,50 @@ export function resetRecordedOverlayCache() {
   recordedOverlayCache.at = 0;
   recordedOverlayCache.value = {};
   recordedMp3Cache.clear();
+}
+
+// Emoji replies (user order 4 Dec 2026, Messenger only): the dictionary
+// `coptic` field carries the article suffix («ⲁⲅⲁⲡⲏ (ⲧ)»), while the
+// canonical map stores the bare word — strip the trailing parenthetical
+// before comparing.
+function bareEmojiCoptic(value) {
+  return String(value ?? "").replace(/\s*\([^)]*\)\s*$/u, "").trim();
+}
+
+// Resolve a mapped emoji entry to its dictionary record. dictionary.json
+// has 1,365 duplicated record ids and homographs (same Coptic spelling,
+// different senses), so the word is identified by its `coptic` spelling
+// + the `meaning_must_contain` keyword (compared with normalize(),
+// which strips Arabic tashkeel), never by record_id. The FIRST
+// file-order record whose meaning carries the keyword wins; verified
+// 4 Dec 2026, that is the first same-spelling record for every mapped
+// entry except 😊 ⲉⲣⲟⲩⲟⲧ, whose first record is the verb (id 2322,
+// «سُرَّ...») and whose noun record (id 26519, «...فرح...») carries the
+// mapped sense. Falls back to the first same-spelling record (any
+// sense), then null.
+export function resolveEmojiRecord(entry) {
+  const wanted = normalize(bareEmojiCoptic(entry?.coptic ?? ""));
+  if (!wanted) return null;
+  const keyword = normalize(entry?.meaning_must_contain ?? "");
+  let first = null;
+  for (const record of records) {
+    if (record?._deleted) continue;
+    if (normalize(bareEmojiCoptic(record.coptic ?? "")) !== wanted) continue;
+    if (!first) first = record;
+    if (keyword && normalize(record.meaning ?? "").includes(keyword)) return record;
+  }
+  return first;
+}
+
+// The meaning part of a resolved emoji record that carries the mapped
+// sense (for the word card: the card shows ONE part at a time, so the
+// mapped part must be shown first — e.g. ⲁⲟⲩⲏⲧ's «بيت» is a later part
+// of a meaning that starts with «دَير»). -1 when no part carries it.
+export function emojiMeaningPartIndex(record, entry) {
+  if (!record) return -1;
+  const keyword = normalize(entry?.meaning_must_contain ?? "");
+  if (!keyword) return -1;
+  return splitMeaning(record.meaning ?? "").findIndex((part) => normalize(part).includes(keyword));
 }
 
 async function getRecordedOverlay(env) {
@@ -898,9 +944,12 @@ export default {
     function meaningMoreHint() {
       return `\n\n${UI_TEXT.ar.more} — أرسل «معنى آخر» لعرضه`;
     }
-    async function messengerWordCardPlan(env, record, searchedWord, senderId) {
+    async function messengerWordCardPlan(env, record, searchedWord, senderId, preferredPart = -1) {
       if (!record) return { texts: [], voiceUrl: null, voiceRepeats: 3 };
-      const options = meaningOptions(record, normalize(String(searchedWord ?? "")));
+      // preferredPart (emoji replies): the card shows ONE meaning part
+      // at a time, so a mapped sense that is not part 0 must be shown
+      // first — meaningOptions takes it as the first option.
+      const options = meaningOptions(record, normalize(String(searchedWord ?? "")), preferredPart);
       if (!options.length) return messengerCardPlan(env, record, searchedWord, -1, senderId);
       const first = options[0];
       const plan = await messengerCardPlan(env, record, searchedWord, first.part, senderId);
@@ -1541,6 +1590,54 @@ export default {
               if (plan) return { ...plan, faqReply: true };
             }
           }
+          // Emoji-only replies (user order 4 Dec 2026, Messenger
+          // only): a message of only emoji(s) gets the Coptic word
+          // for the emoji (option 1: the word card, with voice) or,
+          // for an unmapped emoji, the emoji mirrored + the guide
+          // line (option 2). Runs AFTER the name gate (above), AFTER
+          // parity (commands, flows, menus, taps) and AFTER the FAQ
+          // matcher (FAQ returns null for emoji), and BEFORE the
+          // dictionary search. An emoji + text is NOT emoji-only —
+          // parseEmojiOnly returns null and it searches as today.
+          const emojiTurn = parseEmojiOnly(query);
+          if (emojiTurn) {
+            if (senderId != null) await recordMessengerSearch(env, senderId, query);
+            if (emojiTurn.entry) {
+              const emojiRecord = resolveEmojiRecord(emojiTurn.entry);
+              if (emojiRecord) {
+                const partIndex = emojiMeaningPartIndex(emojiRecord, emojiTurn.entry);
+                const card = await messengerWordCardPlan(env, emojiRecord, emojiTurn.entry.coptic, senderId, partIndex);
+                // The card MUST carry the mapped sense: the Coptic
+                // spelling + the meaning keyword (compared
+                // diacritic-insensitively — Arabic meanings carry
+                // tashkeel). If the card somehow does not — a
+                // homograph surfacing another sense — fall back to
+                // the text form, which carries both verbatim.
+                const cardText = (Array.isArray(card?.texts) ? card.texts : []).map((t) => t?.text ?? "").join("\n");
+                const cardOk =
+                  normalize(cardText).includes(normalize(emojiTurn.entry.meaning_must_contain)) &&
+                  normalize(cardText).includes(normalize(emojiTurn.entry.coptic));
+                if (cardOk) return card;
+              }
+              // Text form of option 1 (no voice): «{emoji} =
+              // {Coptic word} ({Arabic meaning})». A server-prepared
+              // text reply, so it rides the direct send (emojiReply)
+              // in the /botcake handler below — the flow drops it
+              // otherwise.
+              return {
+                texts: [{ text: `${emojiTurn.emoji} = ${emojiTurn.entry.coptic_full} (${emojiTurn.entry.meaning})` }],
+                voiceUrl: null,
+                emojiReply: true,
+              };
+            }
+            // Option 2 (unmapped emoji, incl. ZWJ sequences): mirror
+            // the emoji + the guide line, verbatim.
+            return {
+              texts: [{ text: `${emojiTurn.mirror} ${EMOJI_FALLBACK_TEXT}` }],
+              voiceUrl: null,
+              emojiReply: true,
+            };
+          }
           // A bare URL is not a dictionary word (a photo arriving via
           // Botcake as its URL is routed to the image path by the
           // /botcake handler; a pasted link here gets silence, never a
@@ -1883,8 +1980,12 @@ export default {
       // plain Worker text, so the flow drops them the same way — the
       // faqReply plan rides the direct send too. Same bug, tenth face
       // (4 Dec 2026): the /links list is plain Worker text too — the
-      // linksReply plan rides the direct send too.
-      // Sending the text directly too makes all ten complete. On success the envelope text is cleared so the flow
+      // linksReply plan rides the direct send too. Same bug, eleventh
+      // face (4 Dec 2026): the emoji-reply text form (option 1 text
+      // fallback / option 2 mirror) is plain Worker text too — the
+      // emojiReply plan rides the direct send too. A mapped emoji's
+      // word card already rides it via wordCard.
+      // Sending the text directly too makes all eleven complete. On success the envelope text is cleared so the flow
       // sends nothing (no double); a chunk that fails to send stays in
       // the envelope so the flow tries it as a fallback. Skipped for
       // first-ever users (the direct send above already delivered their
@@ -1904,7 +2005,7 @@ export default {
       // (the flow sends the video ~17s later). Deliberately not fixed
       // with a long delay here — holding the Botcake API call open
       // risks its timeout.
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply || plan?.linksReply) && envelope.text && !isFirstEver) {
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply || plan?.linksReply || plan?.emojiReply) && envelope.text && !isFirstEver) {
         try {
           // Lesson open (29 Nov 2026, user order: video FIRST, then
           // the choice list — L2: video, then summary, then choices):
