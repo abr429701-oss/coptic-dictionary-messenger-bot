@@ -708,25 +708,29 @@ export function sharePlan() {
 // poster, no closing line. His 5 links verbatim, in his order, then
 // the 7 remaining links from the v3 announcement in the announcement's
 // order, in the same «emoji Label: URL» style with the announcement's
-// labels. All 12 URLs verbatim from the announcement file.
+// labels — but with the canonical emojis (user order 4 Dec 2026, unified
+// across all three bots): 🍏 🪟 💻 🖥️ 🐧 instead of the announcement's
+// number emojis 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣. The list must match
+// ~/workspace/links-list-v1-full.txt byte-for-byte (see the test).
+// All 12 URLs verbatim from the announcement file.
 export const LINKS_TEXT = `🔗 روابط القاموس القبطي Ⲭⲏⲙⲓ
 📲 التطبيق (أندرويد): https://is.gd/copticdictionary
 🌐 الموقع الإلكتروني: https://copticdictionry.neocities.org/
 📱 تيليجرام: https://t.me/Coptic_Dictionary_bot
 💬 ماسنجر: https://m.me/Copticdictionary
 🟢 واتساب: https://wa.me/message/WSYPILDL7WV7C1
-2️⃣ تطبيق الآيفون (iOS): https://copticdictionry.neocities.org/iphone
+🍏 تطبيق الآيفون (iOS): https://copticdictionry.neocities.org/iphone
 🎬 فيديو شرح تثبيت تطبيق الآيفون: https://is.gd/khmi_iphone_vid
-3️⃣ تطبيق الويندوز (Windows): https://is.gd/khmi_windows
-4️⃣ تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها): https://is.gd/khmi_mac_m1
-5️⃣ تطبيق الماك بمعالجات Intel: https://is.gd/khmi_mac_intel
-6️⃣ تطبيق لينكس (Linux): https://is.gd/khmi_linux
+🪟 تطبيق الويندوز (Windows): https://is.gd/khmi_windows
+💻 تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها): https://is.gd/khmi_mac_m1
+🖥️ تطبيق الماك بمعالجات Intel: https://is.gd/khmi_mac_intel
+🐧 تطبيق لينكس (Linux): https://is.gd/khmi_linux
 📚 بوت تعلم اللغات القديمة: https://t.me/Coptic2_bot`;
 
 // /links rides the Worker's direct send (linksReply), like the FAQ
 // replies: the Botcake flow drops server-prepared text, and the
-// envelope's three 300-char slots carry the 707-char list whole
-// (verified: planToBotcakeEnvelope splits it into 279/271/163 chars
+// envelope's three 300-char slots carry the 698-char list whole
+// (verified: planToBotcakeEnvelope splits it into 273/264/159 chars
 // that rejoin verbatim). No poster, no closing line — links only.
 export function linksPlan() {
   return {

@@ -737,8 +737,11 @@ test("/share plan: full announcement in paragraph-boundary chunks + poster image
 
 // /links is the LINKS LIST only (user correction 4 Dec 2026) — NOT
 // the announcement: his 5 links verbatim, then the 7 remaining links
-// from the v3 announcement in the announcement's order. No announcement
-// text, no poster, no closing line. /share keeps the full announcement.
+// from the v3 announcement in the announcement's order, with the
+// CANONICAL emojis (user order 4 Dec 2026, unified across all three
+// bots): 🍏 🪟 💻 🖥️ 🐧 instead of the announcement's number emojis
+// 2️⃣ 3️⃣ 4️⃣ 5️⃣ 6️⃣. No announcement text, no poster, no closing line.
+// /share keeps the full announcement.
 test("/links returns the 12-link list only: verbatim, no announcement, no poster, no closing; menu item relabelled", async () => {
   const parity = makeParity();
   const plan = await parity.handleText(USER_PSID, "/links");
@@ -753,14 +756,36 @@ test("/links returns the 12-link list only: verbatim, no announcement, no poster
 📱 تيليجرام: https://t.me/Coptic_Dictionary_bot
 💬 ماسنجر: https://m.me/Copticdictionary
 🟢 واتساب: https://wa.me/message/WSYPILDL7WV7C1
-2️⃣ تطبيق الآيفون (iOS): https://copticdictionry.neocities.org/iphone
+🍏 تطبيق الآيفون (iOS): https://copticdictionry.neocities.org/iphone
 🎬 فيديو شرح تثبيت تطبيق الآيفون: https://is.gd/khmi_iphone_vid
-3️⃣ تطبيق الويندوز (Windows): https://is.gd/khmi_windows
-4️⃣ تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها): https://is.gd/khmi_mac_m1
-5️⃣ تطبيق الماك بمعالجات Intel: https://is.gd/khmi_mac_intel
-6️⃣ تطبيق لينكس (Linux): https://is.gd/khmi_linux
+🪟 تطبيق الويندوز (Windows): https://is.gd/khmi_windows
+💻 تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها): https://is.gd/khmi_mac_m1
+🖥️ تطبيق الماك بمعالجات Intel: https://is.gd/khmi_mac_intel
+🐧 تطبيق لينكس (Linux): https://is.gd/khmi_linux
 📚 بوت تعلم اللغات القديمة: https://t.me/Coptic2_bot`, "the 12-link list verbatim");
   assert.equal((LINKS_TEXT.match(/https:\/\/\S+/gu) ?? []).length, 12, "exactly 12 links");
+  // Canonical emojis (user order 4 Dec 2026, unified across all three
+  // bots) on the 7 extra links — the announcement's number emojis must
+  // not appear anywhere in the /links list (they stay in /share only).
+  for (const [emoji, label] of [
+    ["🍏", "تطبيق الآيفون (iOS)"],
+    ["🎬", "فيديو شرح تثبيت تطبيق الآيفون"],
+    ["🪟", "تطبيق الويندوز (Windows)"],
+    ["💻", "تطبيق الماك بمعالجات Apple Silicon (M1 وما بعدها)"],
+    ["🖥️", "تطبيق الماك بمعالجات Intel"],
+    ["🐧", "تطبيق لينكس (Linux)"],
+    ["📚", "بوت تعلم اللغات القديمة"],
+  ]) {
+    assert.ok(LINKS_TEXT.split("\n").some((l) => l.startsWith(`${emoji} ${label}:`)), `/links uses ${emoji} for ${label}`);
+  }
+  for (const n of ["2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣"]) {
+    assert.ok(!LINKS_TEXT.includes(n), `no announcement number emoji ${n} in /links`);
+  }
+  // Byte-for-byte against the canonical list file: LINKS_TEXT plus its
+  // trailing newline must equal links-list-v1-full.txt exactly.
+  const canonical = readFileSync(new URL("../../links-list-v1-full.txt", import.meta.url));
+  assert.ok(Buffer.from(`${LINKS_TEXT}\n`, "utf8").equals(canonical), "/links list matches links-list-v1-full.txt byte-for-byte");
+  assert.equal(LINKS_TEXT, canonical.toString("utf8").replace(/\n$/, ""), "/links list matches the canonical file text");
   assert.ok(!LINKS_TEXT.includes("إطلاق النسخة الثانية"), "no announcement text in /links");
   assert.ok(!LINKS_TEXT.includes("Ebram Merzik"), "no announcement signature in /links");
   assert.ok(!LINKS_TEXT.includes(SHARE_CLOSING_TEXT), "no closing share-ask line in /links");
