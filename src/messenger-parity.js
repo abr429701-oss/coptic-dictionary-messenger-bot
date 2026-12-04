@@ -468,7 +468,7 @@ export function lessonChoiceText(lesson, items) {
 export function levelsText(levels = LEARN_LEVELS, appUrl = LEARN_APP_URL) {
   const lines = [
     "🎓 التعلم — اختر المستوى:",
-    "أرسل رقمًا للاختيار، أو اضغط على المستوى.",
+    "أرسل رقمًا للاختيار، أو اختار المستوى.",
     "",
   ];
   (Array.isArray(levels) ? levels : []).forEach((level, i) => {
@@ -482,7 +482,7 @@ export function levelMenuText(levelId, levels = LEARN_LEVELS, opts = {}) {
   const level = findLevel(levelId, levels);
   if (!level) return null;
   const items = levelMenuItems(levelId, levels, opts);
-  const lines = [`🎓 ${level.title} — اختر:`, "أرسل رقمًا للاختيار، أو اضغط على الدرس.", ""];
+  const lines = [`🎓 ${level.title} — اختر:`, "أرسل رقمًا للاختيار، أو اختار الدرس.", ""];
   items.forEach((item, i) => lines.push(`${i + 1}. ${item.label}`));
   return directLines(lines.join("\n"));
 }
@@ -490,7 +490,7 @@ export function levelMenuText(levelId, levels = LEARN_LEVELS, opts = {}) {
 export function mainMenuText() {
   return directLines([
     "📖 القاموس القبطي — القائمة",
-    "أرسل رقمًا للاختيار، أو اضغط على زر.",
+    "أرسل رقمًا للاختيار، أو اختار زر.",
     "",
     "1. 🔍 بحث — أرسل أي كلمة مباشرة",
     "2. 🎓 التعلم — الدروس والامتحانات والشهادات",
@@ -1083,7 +1083,7 @@ function fmtDate(iso) {
 export function adminMenuText() {
   return directLines([
     "🛠 الإدارة — اختر القسم:",
-    "أرسل رقمًا للاختيار، أو اضغط على القسم.",
+    "أرسل رقمًا للاختيار، أو اختار القسم.",
     "",
     ...ADMIN_CATEGORIES.map((cat, i) => `${i + 1}. ${cat.title} (${cat.commands.length} أمر)`),
     "",
@@ -1651,7 +1651,7 @@ export function createMessengerParity(deps = {}) {
   async function sendLessonItem(senderId, state, itemKey, lessonId = null) {
     const openId = state.lastLessonId ?? lessonId;
     const { lesson } = openId ? findLesson(openId, learnLevels) : { lesson: null };
-    if (!lesson) return textPlan("افتح درس الأول من القائمة، وبعدين اضغط الزر.");
+    if (!lesson) return textPlan("افتح درس الأول من القائمة، وبعدين اختار الزر.");
     await commit(senderId, state, {
       certAwaiting: undefined, getcodeStep: undefined, getcodeName: undefined,
       getcodePhone: undefined, getcodeScreenshotAwaiting: undefined,
@@ -2579,7 +2579,7 @@ export function createMessengerParity(deps = {}) {
       { type: "cert", level: "1", label: "المستوى الأول", payload: "cert|level:1" },
       { type: "cert", level: "2", label: "المستوى الثاني", payload: "cert|level:2" },
     ];
-    const plan = textPlan("🎓 اختر مستوى الشهادة:\nأرسل رقمًا للاختيار، أو اضغط على المستوى.\n\n1. المستوى الأول\n2. المستوى الثاني");
+    const plan = textPlan("🎓 اختر مستوى الشهادة:\nأرسل رقمًا للاختيار، أو اختار المستوى.\n\n1. المستوى الأول\n2. المستوى الثاني");
     plan.menuList = { kind: "cert-level", items };
     await commit(senderId, state, { menuList: plan.menuList });
     return withQuickRepliesOnLast(plan, items);
@@ -4286,7 +4286,7 @@ export function createMessengerParity(deps = {}) {
     // crash.
     m = raw.match(/^learn\|oralquiz:(m_learn_l[12]_\d{2})$/u);
     if (m) {
-      return textPlan("اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي.");
+      return textPlan("اختار «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي.");
     }
     // Lesson item taps (user order 2026-11-29): the on-demand items of
     // the lesson view — oral paper / exam link / exercise text. The

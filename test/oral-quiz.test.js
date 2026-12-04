@@ -759,9 +759,9 @@ test("stale lesson-view quiz tap (learn|oralquiz) points at الشفوي, never 
   const parity = makeParity();
   const plan = await parity.handlePick(ADMIN_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
   assert.equal(plan.task, undefined, "no quiz starts from the stale route");
-  assert.match(planTexts(plan), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./);
+  assert.match(planTexts(plan), /اختار «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./);
   const pointer = await parity.handlePick(USER_PSID, `learn|oralquiz:${ORAL_QUIZ_LESSON_ID}`);
-  assert.match(planTexts(pointer), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./, "students get the pointer too (open to all, 30 Nov 2026)");
+  assert.match(planTexts(pointer), /اختار «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./, "students get the pointer too (open to all, 30 Nov 2026)");
 });
 
 // ---------------------------------------------------------------------------

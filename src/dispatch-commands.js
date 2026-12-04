@@ -500,7 +500,7 @@ export function createDispatchCommands(deps = {}) {
         case "suggestions":
           return suggestionsListPlan(psid);
         case "invite":
-          return textPlan(`🔗 شارك البوت مع أصدقائك:\n${MESSENGER_PAGE_URL}\nافتح الرابط ثم اضغط «مراسلة» لبدء المحادثة.`);
+          return textPlan(`🔗 شارك البوت مع أصدقائك:\n${MESSENGER_PAGE_URL}\nافتح الرابط ثم اختار «مراسلة» لبدء المحادثة.`);
         case "myref":
           return textPlan([
             "🔗 رابط الدعوة الخاص بك",

@@ -95,7 +95,7 @@ export const ORAL_QUIZ_LESSON_ID = "m_learn_l1_03";
 export const ORAL_QUIZ_MARKS_PER_WORD = 2;
 export const ORAL_QUIZ_RESULT_PREFIX = "oral:quiz:";
 export const ORAL_QUIZ_CANCEL_TEXT = "✅ تم إلغاء اختبار الشفوي.";
-export const ORAL_QUIZ_NO_LESSON_TEXT = "افتح درس فيه اختبار شفوي الأول، وبعدين اضغط «🎙 اختبار الشفوي».";
+export const ORAL_QUIZ_NO_LESSON_TEXT = "افتح درس فيه اختبار شفوي الأول، وبعدين اختار «🎙 اختبار الشفوي».";
 export const ORAL_QUIZ_UNAVAILABLE_TEXT = "⚠️ الاختبار الشفوي غير متاح حاليًا — جرّب لاحقًا.";
 // No quiz words recorded for this lesson yet (a FRESH list says so —
 // never use this text when the list fetch itself failed; that case is

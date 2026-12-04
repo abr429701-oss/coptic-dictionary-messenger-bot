@@ -551,9 +551,9 @@ test("stale learn|oralquiz payload: pointer text for the admin and the student (
   const admin = await parity.handlePick(ADMIN_PSID, "learn|oralquiz:m_learn_l1_03");
   assert.ok(admin);
   assert.equal(admin.task, undefined, "no quiz starts from the stale route");
-  assert.match(admin.texts.map((t) => t.text).join("\n"), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
+  assert.match(admin.texts.map((t) => t.text).join("\n"), /اختار «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
   const student = await parity.handlePick(USER_PSID, "learn|oralquiz:m_learn_l1_03");
-  assert.match(student.texts.map((t) => t.text).join("\n"), /اضغط «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
+  assert.match(student.texts.map((t) => t.text).join("\n"), /اختار «🗣 الشفوي» من عرض الدرس لبدء اختبار الشفوي\./u);
   // A stale record payload no longer matches any route.
   assert.equal(await parity.handlePick(ADMIN_PSID, "learn|item:record:m_learn_l1_03"), null);
 });
