@@ -11,14 +11,8 @@ const A2 = "اكتب الأمر /learnhere واختار المستوى الأو�
 const A3 = "اكتب الأمر /start وهتلاقي كل اللي البوت بيعمله";
 const A4 = "اكتب الأمر /links وهتلاقي روابط التحميل لكل الأجهزة";
 const A5 = "اكتب الأمر /learnhere واختار الشهادة واكتب الرقم الكودي";
-const A6 = "اختار زر ⌨️ الكيبورد القبطي من القائمة";
 const A7 = "اكتب الأمر /copticname واكتب الاسم";
 const A8 = "الخاصية دي غير متاحة";
-
-// Messenger calls matchFaq with { includeKeyboard: false } (the
-// keyboard button is Telegram-only); the unit tests below use the same
-// option unless a case is about the keyboard intent itself.
-const MSGR = { includeKeyboard: false };
 
 test("answers are the user's approved wording, verbatim", () => {
   assert.equal(FAQ_ANSWERS.getcode, A1);
@@ -26,7 +20,6 @@ test("answers are the user's approved wording, verbatim", () => {
   assert.equal(FAQ_ANSWERS.botinfo, A3);
   assert.equal(FAQ_ANSWERS.download, A4);
   assert.equal(FAQ_ANSWERS.certificate, A5);
-  assert.equal(FAQ_ANSWERS.keyboard, A6);
   assert.equal(FAQ_ANSWERS.name, A7);
   assert.equal(FAQ_ANSWERS.translatePhrase, A8);
 });
@@ -61,8 +54,8 @@ test("A1 get-code: question phrasings, fuzzy hamza, get code", () => {
     "عايز رقمي الكودي",
     "عايز استلم الكود",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A1, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "getcode", text);
+    assert.equal(faqAnswerFor(text), A1, text);
+    assert.equal(matchFaq(text)?.intent, "getcode", text);
   }
 });
 
@@ -83,8 +76,8 @@ test("A2 learning: learn / lessons / levels / pronunciation rules", () => {
     "نفسي اتعلم قبطي",
     "عايز الدروس",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A2, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "learning", text);
+    assert.equal(faqAnswerFor(text), A2, text);
+    assert.equal(matchFaq(text)?.intent, "learning", text);
   }
 });
 
@@ -104,8 +97,8 @@ test("A3 bot info: bot or person, what can it do, its name", () => {
     "ممكن تعمل ايه",
     "وظيفتك ايه",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A3, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "botinfo", text);
+    assert.equal(faqAnswerFor(text), A3, text);
+    assert.equal(matchFaq(text)?.intent, "botinfo", text);
   }
 });
 
@@ -121,8 +114,8 @@ test("A4 download: install the app/program", () => {
     "البرنامج مش راضي ينزل",
     "عايز لينك التحميل",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A4, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "download", text);
+    assert.equal(faqAnswerFor(text), A4, text);
+    assert.equal(matchFaq(text)?.intent, "download", text);
   }
 });
 
@@ -138,18 +131,32 @@ test("A5 certificate: شهادة + action context", () => {
     "خلصت وعايز الشهادة",
     "عايز شهادة المستوى الاول",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A5, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "certificate", text);
+    assert.equal(faqAnswerFor(text), A5, text);
+    assert.equal(matchFaq(text)?.intent, "certificate", text);
   }
 });
 
-test("A6 keyboard: Telegram-only — answers when enabled, never on Messenger", () => {
-  for (const text of ["عايز كيبورد قبطي", "فين لوحة المفاتيح", "مسطرة المسافات فين", "عايز الكيبورد"]) {
-    assert.equal(faqAnswerFor(text), A6, text);
-    assert.equal(matchFaq(text)?.intent, "keyboard", text);
-    // Messenger has no Coptic keyboard button/command: no answer there.
-    assert.equal(matchFaq(text, MSGR), null, `Messenger must not answer: ${text}`);
+test("keyboard: Telegram-only — NEVER an answer on Messenger", () => {
+  // Messenger has no Coptic keyboard button/command, so every
+  // keyboard phrasing (Arabic, English, German, French) returns
+  // null and falls through to the dictionary search. The keyboard
+  // intent lives only in Telegram's faq.js.
+  for (const text of [
+    "عايز كيبورد قبطي",
+    "عايز الكيبورد القبطي",
+    "فين لوحة المفاتيح",
+    "مسطرة المسافات فين",
+    "عايز الكيبورد",
+    "عايز اكتب بالقبطي",
+    "Coptic keyboard",
+    "koptische Tastatur",
+    "clavier copte",
+    "الكيبورد؟",
+  ]) {
+    assert.equal(matchFaq(text), null, text);
+    assert.equal(faqAnswerFor(text), null, text);
   }
+  assert.equal("keyboard" in FAQ_ANSWERS, false, "no keyboard answer exists on Messenger");
 });
 
 test("A7 name writing: name + بالقبطي, with or without اكتب", () => {
@@ -162,8 +169,8 @@ test("A7 name writing: name + بالقبطي, with or without اكتب", () => {
     "اسمي بالقبطي ايه",
     "ترجم اسمي",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A7, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "name", text);
+    assert.equal(faqAnswerFor(text), A7, text);
+    assert.equal(matchFaq(text)?.intent, "name", text);
   }
 });
 
@@ -180,8 +187,8 @@ test("A8 translate a phrase: 2+ content words, or 0 content words", () => {
     "عايز ترجمة",
     "ترجملي الكلام ده",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A8, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "translatePhrase", text);
+    assert.equal(faqAnswerFor(text), A8, text);
+    assert.equal(matchFaq(text)?.intent, "translatePhrase", text);
   }
   assert.equal(translateContentWordCount("ترجم"), 0);
   assert.equal(translateContentWordCount("ترجم الجملة دي"), 0);
@@ -198,15 +205,15 @@ test("translate ONE word: the dictionary — no FAQ reply, word returned for sea
     ["ترجم الكلمة دي سلام", "سلام"],
     ["ترجمه كلمه سلام", "سلام"],
   ]) {
-    const hit = matchFaq(text, MSGR);
+    const hit = matchFaq(text);
     assert.equal(hit?.intent, "translateOneWord", text);
     assert.equal(hit?.word, word, text);
     assert.equal(hit?.answer, undefined, text);
-    assert.equal(faqAnswerFor(text, MSGR), null, text);
+    assert.equal(faqAnswerFor(text), null, text);
     assert.equal(translateContentWordCount(text), 1, text);
   }
   // Translation as a TOPIC goes to learning, not the closed feature.
-  assert.equal(matchFaq("عايز اتعلم الترجمه", MSGR)?.intent, "learning");
+  assert.equal(matchFaq("عايز اتعلم الترجمه")?.intent, "learning");
 });
 
 test("meaning of a word: «معنى كلمة X» searches X itself", () => {
@@ -220,26 +227,26 @@ test("meaning of a word: «معنى كلمة X» searches X itself", () => {
     ["ايه معنى عقد", "عقد"],
     ["عايز اعرف نعمة يعني ايه", "نعمه"],
   ]) {
-    const hit = matchFaq(text, MSGR);
+    const hit = matchFaq(text);
     assert.equal(hit?.intent, "meaningWord", text);
     assert.equal(hit?.word, word, text);
     assert.equal(hit?.answer, undefined, text);
-    assert.equal(faqAnswerFor(text, MSGR), null, text);
+    assert.equal(faqAnswerFor(text), null, text);
   }
 });
 
 test("meaning extraction fires only on the framing pattern, with exactly one word left", () => {
   // No word after the framing → null (bare «معنى» behaves as before).
-  assert.equal(matchFaq("معنى", MSGR), null);
-  assert.equal(matchFaq("معنى كلمة", MSGR), null);
+  assert.equal(matchFaq("معنى"), null);
+  assert.equal(matchFaq("معنى كلمة"), null);
   // No framing at all → a bare word is still just a lookup.
-  assert.equal(matchFaq("نعمة", MSGR), null);
+  assert.equal(matchFaq("نعمة"), null);
   // Two content words after the framing → no extraction (intents win).
-  assert.equal(matchFaq("عايز اعرف معنى الرقم الكودي", MSGR)?.intent, "getcode");
+  assert.equal(matchFaq("عايز اعرف معنى الرقم الكودي")?.intent, "getcode");
   // «اعرف» without «كلمه» is not the framing: get-code still wins.
-  assert.equal(matchFaq("عايز اعرف الكود", MSGR)?.intent, "getcode");
+  assert.equal(matchFaq("عايز اعرف الكود")?.intent, "getcode");
   // «يعني» without «كلمه»/«اعرف» is not the framing: falls through.
-  assert.equal(matchFaq("يعني ايه بوت", MSGR), null);
+  assert.equal(matchFaq("يعني ايه بوت"), null);
 });
 
 test("no match: bare single words fall through to dictionary search", () => {
@@ -258,13 +265,13 @@ test("no match: bare single words fall through to dictionary search", () => {
     "بوت",
     "hello",
   ]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
 test("no match: commands and taps pass through unchanged", () => {
   for (const text of ["/getcode", "/start", "/learnhere", "/copticname", "/links", "/help", "/cert"]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
@@ -277,7 +284,7 @@ test("EXCLUDED: the exam-gating question has no answer, in any phrasing", () => 
     "عايز اعرف نتيجتي في الامتحان",
     "انا خلصت الامتحان الاول عايز ادخل الثاني",
   ]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
@@ -290,7 +297,7 @@ test("no match: plain questions with no FAQ intent", () => {
     // Telegram-only, so Messenger answers nothing.
     "عايز اكتب بالقبطي",
   ]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
@@ -310,10 +317,10 @@ test("normalization (Latin): diacritics folded, accents optional", () => {
   assert.equal(normalizeFaqText("straße"), "strasse");
   assert.equal(normalizeFaqText("je suis débutant"), "je suis debutant");
   // Accented and unaccented forms match the same intent.
-  assert.equal(faqAnswerFor("comment télécharger l'application", MSGR), A4);
-  assert.equal(faqAnswerFor("comment telecharger l'application", MSGR), A4);
-  assert.equal(faqAnswerFor("où est mon code", MSGR), A1);
-  assert.equal(faqAnswerFor("ou est mon code", MSGR), A1);
+  assert.equal(faqAnswerFor("comment télécharger l'application"), A4);
+  assert.equal(faqAnswerFor("comment telecharger l'application"), A4);
+  assert.equal(faqAnswerFor("où est mon code"), A1);
+  assert.equal(faqAnswerFor("ou est mon code"), A1);
 });
 
 test("A1 get-code (EN/DE/FR)", () => {
@@ -340,8 +347,8 @@ test("A1 get-code (EN/DE/FR)", () => {
     "mon code est faux",
     "c'est quoi le code",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A1, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "getcode", text);
+    assert.equal(faqAnswerFor(text), A1, text);
+    assert.equal(matchFaq(text)?.intent, "getcode", text);
   }
 });
 
@@ -370,14 +377,14 @@ test("A2 learning (EN/DE/FR): learn / start / lessons / levels / pronunciation",
     "je suis débutant",
     "je veux suivre des cours de copte",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A2, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "learning", text);
+    assert.equal(faqAnswerFor(text), A2, text);
+    assert.equal(matchFaq(text)?.intent, "learning", text);
   }
   // «what does learn mean» behaves like Arabic «يعني ايه تعلم»:
   // the learning intent, not a meaning lookup.
   for (const text of ["what does learn mean", "was bedeutet lernen", "que signifie apprendre", "يعني ايه تعلم"]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, "learning", text);
-    assert.equal(faqAnswerFor(text, MSGR), A2, text);
+    assert.equal(matchFaq(text)?.intent, "learning", text);
+    assert.equal(faqAnswerFor(text), A2, text);
   }
 });
 
@@ -401,8 +408,8 @@ test("A3 bot info (EN/DE/FR)", () => {
     "qui es-tu",
     "comment tu t'appelles",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A3, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "botinfo", text);
+    assert.equal(faqAnswerFor(text), A3, text);
+    assert.equal(matchFaq(text)?.intent, "botinfo", text);
   }
 });
 
@@ -420,8 +427,8 @@ test("A4 download (EN/DE/FR)", () => {
     "je n'arrive pas à télécharger l'application",
     "le lien de téléchargement",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A4, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "download", text);
+    assert.equal(faqAnswerFor(text), A4, text);
+    assert.equal(matchFaq(text)?.intent, "download", text);
   }
 });
 
@@ -438,8 +445,8 @@ test("A5 certificate (EN/DE/FR)", () => {
     "je veux le certificat",
     "quand est-ce que je reçois le certificat",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A5, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "certificate", text);
+    assert.equal(faqAnswerFor(text), A5, text);
+    assert.equal(matchFaq(text)?.intent, "certificate", text);
   }
 });
 
@@ -457,8 +464,8 @@ test("A7 name writing (EN/DE/FR): name + Coptic, with or without a write verb", 
     "übersetze meinen Namen",
     "traduis mon nom",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A7, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "name", text);
+    assert.equal(faqAnswerFor(text), A7, text);
+    assert.equal(matchFaq(text)?.intent, "name", text);
   }
 });
 
@@ -483,17 +490,17 @@ test("A7 name-need: want/need + a name, Arabic and EN/DE/FR (live example «مح
     "j'ai besoin du nom Mina",
     "je veux le nom de Mina",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A7, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "name", text);
+    assert.equal(faqAnswerFor(text), A7, text);
+    assert.equal(matchFaq(text)?.intent, "name", text);
   }
 });
 
 test("A7 name-need guardrail: a thing's name is NOT a person", () => {
   // «عايز اسم الدرس» is a lesson question, never the name intent.
-  assert.notEqual(matchFaq("عايز اسم الدرس", MSGR)?.intent, "name");
-  assert.notEqual(faqAnswerFor("عايز اسم الدرس", MSGR), A7);
+  assert.notEqual(matchFaq("عايز اسم الدرس")?.intent, "name");
+  assert.notEqual(faqAnswerFor("عايز اسم الدرس"), A7);
   for (const text of ["اسم الكتاب ايه", "اسم التطبيق ايه", "عايز اسم الكتاب"]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
   for (const text of [
     "I want the name of the lesson",
@@ -501,8 +508,8 @@ test("A7 name-need guardrail: a thing's name is NOT a person", () => {
     "ich will den Namen der Lektion",
     "je veux le nom de la leçon",
   ]) {
-    assert.notEqual(matchFaq(text, MSGR)?.intent, "name", text);
-    assert.notEqual(faqAnswerFor(text, MSGR), A7, text);
+    assert.notEqual(matchFaq(text)?.intent, "name", text);
+    assert.notEqual(faqAnswerFor(text), A7, text);
   }
 });
 
@@ -520,8 +527,8 @@ test("A8 translate a phrase (EN/DE/FR): 2+ content words, or 0 content words", (
     "traduis ce texte",
     "traduis cette phrase en copte",
   ]) {
-    assert.equal(faqAnswerFor(text, MSGR), A8, text);
-    assert.equal(matchFaq(text, MSGR)?.intent, "translatePhrase", text);
+    assert.equal(faqAnswerFor(text), A8, text);
+    assert.equal(matchFaq(text)?.intent, "translatePhrase", text);
   }
   assert.equal(translateContentWordCount("translate"), 0);
   assert.equal(translateContentWordCount("translate this sentence"), 0);
@@ -539,11 +546,11 @@ test("translate ONE word (EN/DE/FR): the dictionary — no FAQ reply, word retur
     ["traduis amour", "amour"],
     ["traduis le mot amour", "amour"],
   ]) {
-    const hit = matchFaq(text, MSGR);
+    const hit = matchFaq(text);
     assert.equal(hit?.intent, "translateOneWord", text);
     assert.equal(hit?.word, word, text);
     assert.equal(hit?.answer, undefined, text);
-    assert.equal(faqAnswerFor(text, MSGR), null, text);
+    assert.equal(faqAnswerFor(text), null, text);
     assert.equal(translateContentWordCount(text), 1, text);
   }
 });
@@ -561,26 +568,26 @@ test("meaning of a word (EN/DE/FR): «what does X mean» searches X itself", () 
     ["que veut dire amour", "amour"],
     ["que signifie le mot amour", "amour"],
   ]) {
-    const hit = matchFaq(text, MSGR);
+    const hit = matchFaq(text);
     assert.equal(hit?.intent, "meaningWord", text);
     assert.equal(hit?.word, word, text);
     assert.equal(hit?.answer, undefined, text);
-    assert.equal(faqAnswerFor(text, MSGR), null, text);
+    assert.equal(faqAnswerFor(text), null, text);
   }
   // No word after the framing → null; two content words → null.
-  assert.equal(matchFaq("what does it mean", MSGR), null);
-  assert.equal(matchFaq("was bedeutet das", MSGR), null);
-  assert.equal(matchFaq("what does grace and peace mean", MSGR), null);
+  assert.equal(matchFaq("what does it mean"), null);
+  assert.equal(matchFaq("was bedeutet das"), null);
+  assert.equal(matchFaq("what does grace and peace mean"), null);
   // Identity questions about a bot feature go to the intents, not a lookup.
-  assert.equal(matchFaq("what is the code", MSGR)?.intent, "getcode");
-  assert.equal(matchFaq("c'est quoi le code", MSGR)?.intent, "getcode");
-  assert.equal(matchFaq("was ist der Code", MSGR)?.intent, "getcode");
-  assert.equal(matchFaq("what is the certificate", MSGR)?.intent, "certificate");
+  assert.equal(matchFaq("what is the code")?.intent, "getcode");
+  assert.equal(matchFaq("c'est quoi le code")?.intent, "getcode");
+  assert.equal(matchFaq("was ist der Code")?.intent, "getcode");
+  assert.equal(matchFaq("what is the certificate")?.intent, "certificate");
 });
 
 test("no match: bare single words in EN/DE/FR fall through to dictionary search", () => {
   for (const text of ["grace", "Liebe", "amour", "learn", "code", "download", "certificate", "name"]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
@@ -596,7 +603,6 @@ test("no «اضغط» in any FAQ answer: type the command, then choose", () => {
     assert.ok(!answer.includes("اضغط"), answer);
   }
   assert.equal(FAQ_ANSWERS.certificate, A5);
-  assert.equal(FAQ_ANSWERS.keyboard, A6);
 });
 
 test("typos and sloppy typing: repeated letters collapse, one-letter slips in key words", () => {
@@ -612,8 +618,8 @@ test("typos and sloppy typing: repeated letters collapse, one-letter slips in ke
     ["dowload the app", "download", A4],
     ["how do i dowload the app", "download", A4],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
   // Missing spaces: the intent words survive inside a fused token.
   for (const [text, intent, answer] of [
@@ -623,12 +629,12 @@ test("typos and sloppy typing: repeated letters collapse, one-letter slips in ke
     ["عايزتحميل التطبيق", "download", A4],
     ["عايزاسمي", "name", A7],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
   // A fused thing-name is still not a person.
-  assert.notEqual(matchFaq("عايزاسمالدرس", MSGR)?.intent, "name");
-  assert.notEqual(faqAnswerFor("عايزاسمالدرس", MSGR), A7);
+  assert.notEqual(matchFaq("عايزاسمالدرس")?.intent, "name");
+  assert.notEqual(faqAnswerFor("عايزاسمالدرس"), A7);
 });
 
 test("other Arabic dialects: Levantine / Gulf / Maghrebi want-how-where words", () => {
@@ -648,8 +654,8 @@ test("other Arabic dialects: Levantine / Gulf / Maghrebi want-how-where words", 
     ["اريد اسمي", "name", A7],
     ["ابغي اسمي", "name", A7],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
@@ -664,8 +670,8 @@ test("code-switching: Arabic intent words + an English keyword still match", () 
     ["عايز ال certificate", "certificate", A5],
     ["عايز my name in Coptic", "name", A7],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
@@ -677,14 +683,14 @@ test("bare command names without the slash point to the command", () => {
     ["links", "download", A4],
     ["start", "botinfo", A3],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
   // The same names inside a longer message still point there.
-  assert.equal(matchFaq("use learnhere", MSGR)?.intent, "learning");
-  assert.equal(matchFaq("send me the links", MSGR)?.intent, "download");
+  assert.equal(matchFaq("use learnhere")?.intent, "learning");
+  assert.equal(matchFaq("send me the links")?.intent, "download");
   // But «how do I start» in a longer message is a learning question.
-  assert.equal(matchFaq("how do I start", MSGR)?.intent, "learning");
+  assert.equal(matchFaq("how do I start")?.intent, "learning");
 });
 
 test("single intent-word + question mark is a question, not a lookup", () => {
@@ -696,13 +702,13 @@ test("single intent-word + question mark is a question, not a lookup", () => {
     ["code?", "getcode", A1],
     ["الدرس؟", "learning", A2],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
   // Not every «word + ؟» matches: a dictionary word stays a lookup,
   // and the keyboard stays OFF on Messenger.
   for (const text of ["سلام؟", "نعمه؟", "الكيبورد؟", "مال؟"]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
 });
 
@@ -727,8 +733,8 @@ test("vague / indirect: lost, new, confused → learning or bot-info", () => {
     ["je suis nouveau", "botinfo", A3],
     ["I have a question", "botinfo", A3],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
@@ -750,8 +756,8 @@ test("statements as facts: complaints in disguise match the intent", () => {
     ["الكود اتمسح", "getcode", A1],
     ["مفيش كود", "getcode", A1],
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, intent, text);
-    assert.equal(faqAnswerFor(text, MSGR), answer, text);
+    assert.equal(matchFaq(text)?.intent, intent, text);
+    assert.equal(faqAnswerFor(text), answer, text);
   }
 });
 
@@ -766,25 +772,25 @@ test("level-specific questions reach learning", () => {
     "ايه اول خطوه",
     "فين البدايه",
   ]) {
-    assert.equal(matchFaq(text, MSGR)?.intent, "learning", text);
-    assert.equal(faqAnswerFor(text, MSGR), A2, text);
+    assert.equal(matchFaq(text)?.intent, "learning", text);
+    assert.equal(faqAnswerFor(text), A2, text);
   }
 });
 
 test("round-3 negatives: no admin contact, no other-language lessons, typos stay lookups", () => {
   // No admin-contact fallback, ever.
   for (const text of ["عايز اكلم الادمن", "عايز اتواصل مع حد", "مين المسؤول"]) {
-    assert.equal(matchFaq(text, MSGR), null, text);
+    assert.equal(matchFaq(text), null, text);
   }
   // Learning ANOTHER language is not this bot's lessons.
-  assert.equal(matchFaq("عايز اتعلم انجليزي", MSGR), null);
-  assert.equal(matchFaq("i want to learn french", MSGR), null);
+  assert.equal(matchFaq("عايز اتعلم انجليزي"), null);
+  assert.equal(matchFaq("i want to learn french"), null);
   // …unless Coptic is named too.
-  assert.equal(matchFaq("عايز اتعلم انجليزي وقبطي", MSGR)?.intent, "learning");
+  assert.equal(matchFaq("عايز اتعلم انجليزي وقبطي")?.intent, "learning");
   // A typo'd dictionary word still searches the dictionary, as-is.
-  assert.equal(matchFaq("نعمه", MSGR), null);
-  assert.equal(matchFaq("نعمة", MSGR), null);
-  assert.equal(matchFaq("grace", MSGR), null);
+  assert.equal(matchFaq("نعمه"), null);
+  assert.equal(matchFaq("نعمة"), null);
+  assert.equal(matchFaq("grace"), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -885,7 +891,7 @@ test("e2e /botcake: keyboard question gets NO FAQ answer on Messenger", async ()
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "عايز كيبورد قبطي" }, kv, calls);
   const allText = [envelope.text, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
-  assert.ok(!allText.includes(A6), "the Telegram-only keyboard pointer must never be sent on Messenger");
+  assert.ok(!allText.includes("اختار زر ⌨️ الكيبورد القبطي من القائمة"), "the Telegram-only keyboard pointer must never be sent on Messenger");
 });
 
 test("e2e /botcake: translate one word searches the word (no FAQ reply)", async () => {
@@ -904,7 +910,7 @@ test("e2e /botcake: exam-gating question gets no FAQ answer", async () => {
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "انا دخلت اول امتحان مش راضي ادخل الامتحان الثاني" }, kv, calls);
   const allText = [envelope.text, envelope.text2, envelope.text3, ...directTextSends(calls).map((c) => c.body.message.text)].join("\n");
-  for (const answer of [A1, A2, A3, A4, A5, A6, A7, A8]) {
+  for (const answer of [A1, A2, A3, A4, A5, A7, A8]) {
     assert.ok(!allText.includes(answer), `exam-gating must not receive: ${answer}`);
   }
 });

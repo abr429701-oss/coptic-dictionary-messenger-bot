@@ -1444,13 +1444,14 @@ export default {
           // exam/coptic-name/quiz), menus and taps are claimed there
           // and must never be FAQ-matched — and BEFORE the dictionary
           // search; the first-time name gate already ran above. The
-          // keyboard intent is Telegram-only (Messenger has no Coptic
-          // keyboard button/command — see src/faq.js), so it is
-          // disabled here. A one-word translate request, and a
+          // There is no keyboard intent in src/faq.js at all
+          // (Telegram-only — Messenger has no Coptic keyboard
+          // button/command), so a keyboard question falls through
+          // to the search below. A one-word translate request, and a
           // «معنى كلمة X» request, are the DICTIONARY: search that
           // word, never an FAQ reply. No match falls through to the
           // search below, unchanged.
-          const faq = matchFaq(query, { includeKeyboard: false });
+          const faq = matchFaq(query);
           if (faq) {
             if (faq.intent === "translateOneWord" || faq.intent === "meaningWord") {
               if (senderId != null) await recordMessengerSearch(env, senderId, faq.word);

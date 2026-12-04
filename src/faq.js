@@ -38,14 +38,15 @@
 // translate. So "ترجم كلمه سلام" counts 1 (سلام -> dictionary) while
 // "ترجم الجمله دي" counts 0 (-> A8).
 //
-// The keyboard intent is Telegram-only: the Coptic keyboard is a
-// Telegram reply-keyboard button and Messenger has no equivalent (see
-// ADMIN_NOT_APPLICABLE in src/messenger-parity.js — keyboard/kbd are
-// listed there as having no Messenger counterpart). The intent stays in
-// this shared module for the other bots, but Messenger calls matchFaq
-// with { includeKeyboard: false } and the intent never answers there.
-// No button or command is ever invented: every pointer below names a
-// command/button that exists on the platform the caller serves.
+// The keyboard intent is Telegram-only and is ABSENT from this
+// file: the Coptic keyboard is a Telegram reply-keyboard button
+// and Messenger has no equivalent (see ADMIN_NOT_APPLICABLE in
+// src/messenger-parity.js — keyboard/kbd are listed there as
+// having no Messenger counterpart). It lives only in Telegram's
+// faq.js — keyboard questions return null here, never a pointer
+// to a button that does not exist. No button or command is ever
+// invented: every pointer below names a command/button that
+// exists on Messenger.
 //
 // MULTILINGUAL (user order 4 Dec 2026): the same intents understand
 // English, German and French — the bots serve users worldwide. Latin
@@ -71,9 +72,6 @@ export const FAQ_ANSWERS = {
   botinfo: "اكتب الأمر /start وهتلاقي كل اللي البوت بيعمله",
   download: "اكتب الأمر /links وهتلاقي روابط التحميل لكل الأجهزة",
   certificate: "اكتب الأمر /learnhere واختار الشهادة واكتب الرقم الكودي",
-  // Telegram-only (never sent on Messenger). Worded with «اختار»,
-  // never «اضغط»: the user's rule is type the command, then choose.
-  keyboard: "اختار زر ⌨️ الكيبورد القبطي من القائمة",
   name: "اكتب الأمر /copticname واكتب الاسم",
   translatePhrase: "الخاصية دي غير متاحة",
 };
@@ -781,15 +779,6 @@ const CERT_QUESTION_LATIN = new Set([
   "still", "yet", "arrived", "arrive",
 ]);
 
-function matchKeyboard(tokens, normalized) {
-  if (tokens.some((t) => strippedToken(t) === "كيبورد")) return true;
-  return (
-    hasPhrase(normalized, "لوحه المفاتيح") ||
-    hasPhrase(normalized, "لوحه مفاتيح") ||
-    hasPhrase(normalized, "مسطره المسافات")
-  );
-}
-
 // Possessive name words: «اسمي»/«اسمك»/… name a person, so
 // «عايز اسمي بالقبطي» is a name ask with no «اكتب» needed.
 const NAME_POSSESSIVE = ["اسمي", "اسمه", "اسمها", "اسمك", "امي", "ابي", "ابويا", "اخويا", "اختي"];
@@ -928,9 +917,10 @@ function isFusedIntentToken(token) {
 // { intent: "translateOneWord" | "meaningWord", word } (no answer — the
 // caller searches the word), or null (fall through to the normal
 // dictionary search).
-// Options: { includeKeyboard: true } — Messenger passes false
-// (Telegram-only).
-export function matchFaq(value, { includeKeyboard = true } = {}) {
+// No keyboard intent here at all (Telegram-only): keyboard
+// questions return null, never a pointer to a button Messenger
+// does not have.
+export function matchFaq(value) {
   const raw = String(value ?? "").trim();
   if (!raw) return null;
   if (raw.startsWith("/")) return null; // commands never FAQ-match
@@ -977,8 +967,8 @@ export function matchFaq(value, { includeKeyboard = true } = {}) {
     // Single intent-word + question mark («الكود؟», «الشهادة؟»,
     // «الدروس؟», «التطبيق؟», «code?») is a QUESTION about that thing,
     // not a dictionary lookup — none of these words is a dictionary
-    // entry. Conservative list only: «سلام؟» stays a lookup, and the
-    // keyboard stays OFF on Messenger («الكيبورد؟» never matches).
+    // entry. Conservative list only: «سلام؟» stays a lookup, and
+    // «الكيبورد؟» never matches (no keyboard intent on Messenger).
     if (/[؟?]\s*$/u.test(raw)) {
       const q = QUESTION_MARK_INTENTS[strippedToken(tokens[0])] ?? QUESTION_MARK_INTENTS[tokens[0]];
       if (q) return { intent: q, answer: FAQ_ANSWERS[q] };
@@ -999,7 +989,6 @@ export function matchFaq(value, { includeKeyboard = true } = {}) {
   if (matchGetcode(tokens, normalized)) return { intent: "getcode", answer: FAQ_ANSWERS.getcode };
   if (matchCertificate(tokens)) return { intent: "certificate", answer: FAQ_ANSWERS.certificate };
   if (matchName(tokens, normalized)) return { intent: "name", answer: FAQ_ANSWERS.name };
-  if (includeKeyboard && matchKeyboard(tokens, normalized)) return { intent: "keyboard", answer: FAQ_ANSWERS.keyboard };
   if (matchLearning(tokens, normalized)) return { intent: "learning", answer: FAQ_ANSWERS.learning };
   if (matchBotinfo(tokens, normalized)) return { intent: "botinfo", answer: FAQ_ANSWERS.botinfo };
   if (matchDownload(tokens, normalized)) return { intent: "download", answer: FAQ_ANSWERS.download };
@@ -1017,7 +1006,7 @@ const BARE_COMMAND_INTENTS = {
 
 // Single intent-word + «؟»/«?» → that intent. Conservative: only the
 // clear intent words; «سلام؟» stays a lookup, «الكيبورد؟» never
-// matches (keyboard is Telegram-only).
+// matches (no keyboard intent on Messenger — Telegram-only).
 const QUESTION_MARK_INTENTS = {
   كود: "getcode",
   شهاده: "certificate",
@@ -1032,6 +1021,6 @@ const QUESTION_MARK_INTENTS = {
 };
 
 // Convenience: the answer text for a message, or null.
-export function faqAnswerFor(value, opts = {}) {
-  return matchFaq(value, opts)?.answer ?? null;
+export function faqAnswerFor(value) {
+  return matchFaq(value)?.answer ?? null;
 }
