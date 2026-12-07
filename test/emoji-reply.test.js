@@ -293,10 +293,11 @@ test("e2e: emoji + text falls through to search", async () => {
   kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "سلام ❤️" }, kv, calls);
-  assert.equal(directTextSends(calls).length, 0, "no direct send for emoji + text");
-  assert.ok(envelope.text, "the search reply rides the envelope");
-  assert.ok(!normalize(envelope.text).includes(normalize("ⲁⲅⲁⲡⲏ")), "not the ❤️ word card");
-  assert.ok(!envelope.text.includes(EMOJI_FALLBACK_TEXT), "not the fallback");
+  assert.equal(envelope.text, "", "envelope cleared after direct send (no stale text for the next run)");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct send for the search reply");
+  assert.ok(!normalize(direct[0].body.message.text).includes(normalize("ⲁⲅⲁⲡⲏ")), "not the ❤️ word card");
+  assert.ok(!direct[0].body.message.text.includes(EMOJI_FALLBACK_TEXT), "not the fallback");
 });
 
 // E2E: a brand-new user sending an emoji first still gets the name
@@ -305,7 +306,7 @@ test("e2e: new user sending an emoji first gets the name prompt", async () => {
   const kv = fakeKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "😂" }, kv, calls);
-  assert.match(envelope.text, /الرجاء إدخال اسمك/u, "envelope carries the name prompt");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send (no stale text for the next run)");
   const direct = directTextSends(calls);
   assert.equal(direct.length, 1, "exactly one direct send (first-ever only)");
   assert.match(direct[0].body.message.text, /الرجاء إدخال اسمك/u, "direct send is the name prompt");

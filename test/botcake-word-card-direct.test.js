@@ -129,20 +129,26 @@ test("new user first word: name prompt only, no word-card double send", async ()
   const kv = fakeKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "مال" }, kv, calls);
-  assert.match(envelope.text, /الرجاء إدخال اسمك/u, "envelope carries the name prompt");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send (no stale text for the next run)");
+  assert.equal(envelope.has_text, "no");
   const direct = directTextSends(calls);
   assert.equal(direct.length, 1, "exactly one direct send (first-ever only)");
   assert.match(direct[0].body.message.text, /الرجاء إدخال اسمك/u, "direct send is the name prompt");
 });
 
-// A non-card reply (the suggestions list) still goes through the flow:
-// the Worker sends nothing directly and the envelope keeps the text.
-test("suggestions list: no direct send, envelope keeps the text", async () => {
+// A non-card reply (the suggestions list) is now direct-sent like every
+// other plain text (8 Dec 2026 stale-echo fix): the Worker sends the list
+// once with its pick replies and clears the envelope, so Botcake saves no
+// text for the next run's flow to echo after a word card.
+test("suggestions list: direct-sent once with pick replies, envelope cleared", async () => {
   const kv = fakeKv();
   kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "مال" }, kv, calls);
-  assert.match(envelope.text, /اختر من الاقتراحات التالية:/u, "envelope carries the list");
-  assert.equal(envelope.has_text, "yes");
-  assert.equal(directTextSends(calls).length, 0, "no direct send for a list");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct send for the list");
+  assert.match(direct[0].body.message.text, /اختر من الاقتراحات التالية:/u, "direct send carries the list");
+  assert.ok((direct[0].body.message.quick_replies ?? []).length > 0, "list carries its pick replies");
 });

@@ -228,8 +228,11 @@ test("get-code first-time user: asks for the phone", async () => {
   kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "/getcode" }, kv, calls, { success: true, code: "90488651" });
-  assert.match(envelope.text, /اكتب رقم موبايلك/u, "first-time user is asked for the phone");
-  assert.doesNotMatch(envelope.text, /مرحباً/u, "no returning-user greeting without a record");
+  assert.equal(envelope.text, "", "envelope cleared after direct send (no stale text for the next run)");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct send for the phone prompt");
+  assert.match(direct[0].body.message.text, /اكتب رقم موبايلك/u, "first-time user is asked for the phone");
+  assert.doesNotMatch(direct[0].body.message.text, /مرحباً/u, "no returning-user greeting without a record");
 });
 
 // An empty-text turn with no screenshot wait stays silent (no false

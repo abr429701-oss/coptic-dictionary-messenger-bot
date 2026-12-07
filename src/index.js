@@ -1924,6 +1924,7 @@ export default {
             /* no quick replies */
           }
           const chunks = [envelope.text, envelope.text2, envelope.text3].filter(Boolean);
+          let sentCount = 0;
           for (let i = 0; i < chunks.length; i++) {
             const isLast = i === chunks.length - 1;
             const msg = { text: chunks[i] };
@@ -1939,7 +1940,20 @@ export default {
               console.error("Botcake first-user direct send failed", sent.error ?? "unknown");
               break;
             }
+            sentCount++;
           }
+          // Clear only the chunks that landed, so the flow does not
+          // resend them — and so the NEXT run's flow has no stale text
+          // to echo (8 Dec 2026: a no-result text saved on one run was
+          // echoed by the flow after the next run's direct-sent word
+          // card). A failed chunk stays in the envelope as a fallback.
+          if (sentCount > 0) envelope.text = "";
+          if (sentCount > 1) envelope.text2 = "";
+          if (sentCount > 2) envelope.text3 = "";
+          if (sentCount > 0) envelope.has_text = "no";
+          if (sentCount > 1) envelope.has_text2 = "no";
+          if (sentCount > 2) envelope.has_text3 = "no";
+          if (sentCount === chunks.length) envelope.quick_replies = "";
         } catch (error) {
           console.error("Botcake first-user direct send failed", error instanceof Error ? error.message : "unknown");
         }
@@ -2242,6 +2256,67 @@ export default {
           }
         } catch (error) {
           console.error("Botcake share send failed", error instanceof Error ? error.message : "unknown");
+        }
+      }
+      // Plain text replies (8 Dec 2026, live bug: a "لا توجد نتائج" line
+      // saved by one run was echoed by the Botcake flow between the NEXT
+      // run's direct-sent random word card and its voice): every other
+      // reply kind already rides the direct send above and clears its
+      // envelope fields, but plain texts (no-result, /start, /menu, /help,
+      // lists, admin answers) still rode the envelope — so Botcake saved
+      // has_text=yes and the next run's flow, which reads its saved reply
+      // fields one run stale, echoed that text after a direct-sent card.
+      // Send any remaining plain text directly here and clear it, so no
+      // run ever leaves a stale text behind for the flow to echo. Media
+      // plans (photoBytes or attachments, e.g. a certificate photo) are
+      // excluded: their text rides the envelope with the media as today.
+      // A chunk that fails to send stays in the envelope so the flow
+      // tries it as a fallback.
+      const hasBotcakeMedia = Boolean(plan?.photoBytes) ||
+        (Array.isArray(plan?.attachments) && plan.attachments.some((a) => a?.url));
+      if (envelope.text && !isFirstEver && !hasBotcakeMedia) {
+        try {
+          let quickReplies = [];
+          try {
+            const parsed = envelope.quick_replies ? JSON.parse(envelope.quick_replies) : [];
+            if (Array.isArray(parsed)) quickReplies = parsed;
+          } catch {
+            /* no quick replies in the envelope */
+          }
+          if (!quickReplies.length) {
+            quickReplies = ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"].map((title) => ({
+              title,
+              payload: title,
+            }));
+          }
+          const chunks = [envelope.text, envelope.text2, envelope.text3].filter(Boolean);
+          let sentCount = 0;
+          for (let i = 0; i < chunks.length; i++) {
+            const isLast = i === chunks.length - 1;
+            const msg = { text: chunks[i] };
+            if (isLast && quickReplies.length) {
+              msg.quick_replies = quickReplies.map((q) => ({
+                content_type: "text",
+                title: String(q.title ?? "").slice(0, 20),
+                payload: String(q.payload ?? ""),
+              }));
+            }
+            const sent = await sendMessengerMessage(env, input.psid, msg, globalThis.fetch);
+            if (!sent.ok) {
+              console.error("Botcake direct text send failed", sent.error ?? "unknown");
+              break;
+            }
+            sentCount++;
+          }
+          if (sentCount > 0) envelope.text = "";
+          if (sentCount > 1) envelope.text2 = "";
+          if (sentCount > 2) envelope.text3 = "";
+          if (sentCount > 0) envelope.has_text = "no";
+          if (sentCount > 1) envelope.has_text2 = "no";
+          if (sentCount > 2) envelope.has_text3 = "no";
+          if (sentCount === chunks.length) envelope.quick_replies = "";
+        } catch (error) {
+          console.error("Botcake direct text send failed", error instanceof Error ? error.message : "unknown");
         }
       }
       // Voice cannot be sent from a Botcake flow: the Audio step is

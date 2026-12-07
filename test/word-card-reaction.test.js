@@ -233,7 +233,8 @@ test("botcake: a word deep link with a message id reacts (word card)", async () 
   const kv = fakeKv();
   const calls = [];
   const { envelope, tasks } = await postBotcake({ psid: SENDER_ID, text: `word_${AGAPETOS_ID}`, message_id: MID }, kv, calls);
-  assert.ok(envelope.text.includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "the card came back");
+  assert.equal(envelope.text, "", "envelope cleared after direct send");
+  assert.ok(directText(calls).includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "the card came back (direct send)");
   const reaction = calls.find((c) => c.url === REACTIONS_URL);
   assert.ok(reaction, "a reactions call was made");
   assert.deepEqual(reaction.body, { reaction: "LOVE" });
@@ -245,7 +246,8 @@ test("botcake: a word deep link WITHOUT a message id does not react", async () =
   const kv = fakeKv();
   const calls = [];
   const { envelope } = await postBotcake({ psid: SENDER_ID, text: `word_${AGAPETOS_ID}` }, kv, calls);
-  assert.ok(envelope.text.includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "the card still came back");
+  assert.equal(envelope.text, "", "envelope cleared after direct send");
+  assert.ok(directText(calls).includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "the card still came back (direct send)");
   assert.ok(!calls.some((c) => c.url.includes("/reactions")), "no reactions call without a message id");
 });
 
@@ -311,6 +313,7 @@ test("botcake: a no-result search with a message id does not react", async () =>
   seedNamedUser(kv);
   const calls = [];
   const { envelope } = await postBotcake({ psid: SENDER_ID, text: "zzzzqqq", message_id: MID }, kv, calls);
-  assert.equal(envelope.text, "No results are currently available for this word.", "the no-result text came back");
+  assert.equal(envelope.text, "", "envelope cleared after direct send");
+  assert.equal(directText(calls), "No results are currently available for this word.", "the no-result text came back (direct send)");
   assert.ok(!calls.some((c) => c.url.includes("/reactions")), "no reactions call for no result");
 });

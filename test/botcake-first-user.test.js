@@ -3,9 +3,12 @@
 // saved reply fields one run stale, and a new user has no previous fields —
 // so its Conditions see empty and it sends NOTHING (live case 23 Nov 2026:
 // Asmaa Mohamed's first word got total silence while the Worker answered).
-// The direct send fires only on the very first message; from the second
-// message on, the fields exist and Botcake sends as normal, so there is no
-// double reply.
+// The direct send fires on the very first message, and the envelope is
+// cleared after it — so the next run's flow has no stale text to echo
+// (8 Dec 2026: a no-result text saved on one run was echoed by the flow
+// after the next run's direct-sent word card). Plain-text replies on later
+// runs are direct-sent and cleared the same way, so the flow never holds
+// a text at all.
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
@@ -81,11 +84,12 @@ test("first-ever user: the Worker sends the reply text directly", async () => {
   const calls = [];
   // No user record and no search history seeded — this PSID never messaged.
   const { envelope } = await postBotcake({ psid: NEW_PSID, text: "ϩⲉⲛⲥⲁⲃⲉⲉⲩ" }, kv, calls);
-  assert.ok(envelope.text, "envelope still carries the text for the flow");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send (no stale text for the next run)");
+  assert.equal(envelope.has_text, "no");
   const direct = directTextSends(calls);
   assert.equal(direct.length, 1, "exactly one direct text send for a first-ever user");
   assert.equal(direct[0].body.recipient.id, NEW_PSID);
-  assert.equal(direct[0].body.message.text, envelope.text);
+  assert.match(direct[0].body.message.text, /الرجاء إدخال اسمك/u, "direct send is the name prompt");
 });
 
 test("second message from the same user: name completion goes direct", async () => {
@@ -105,11 +109,14 @@ test("second message from the same user: name completion goes direct", async () 
   assert.match(direct[0].body.message.text, /مرحبًا بك/u, "first direct send is the welcome caption");
 });
 
-test("existing named user: no direct send", async () => {
+test("existing named user: plain reply goes direct once, envelope cleared", async () => {
   const kv = fakeKv();
   kv.store.set(`user:msgr:${NEW_PSID}`, { name: "Ebram" });
   const calls = [];
   const { envelope } = await postBotcake({ psid: NEW_PSID, text: "ϩⲉⲛⲥⲁⲃⲉⲉⲩ" }, kv, calls);
-  assert.ok(envelope.text, "envelope still carries the text for the flow");
-  assert.equal(directTextSends(calls).length, 0, "no direct text send for an existing user");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send (no stale text for the next run)");
+  assert.equal(envelope.has_text, "no");
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 1, "exactly one direct text send, no double");
+  assert.ok(direct[0].body.message.text.length > 0, "direct send carries the reply");
 });

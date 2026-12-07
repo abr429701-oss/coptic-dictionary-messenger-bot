@@ -80,6 +80,13 @@ async function postBotcake(body, envOverride) {
 
 const envelopeText = (envelope) => [envelope.text, envelope.text2, envelope.text3].filter(Boolean).join("\n");
 
+// Text the Worker sent directly via the Send API (8 Dec 2026 stale-echo
+// fix: plain texts are direct-sent and cleared from the envelope, so the
+// delivered content lives here, not in the envelope).
+const deliveredText = (calls) => calls
+  .filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string")
+  .map((c) => c.body.message.text).join("\n");
+
 // Record the Worker's direct Send API calls (the /links + /share flow
 // direct-sends the announcement chunks, poster and closing line, and
 // clears the envelope — like botcake-share-direct.test.js).
@@ -166,9 +173,10 @@ test("/menu lists روابط القاموس, and picking it (number 6 or payload
   // Same token note as the /links test above: the links flow's direct
   // sends need a page token to land (and clear the envelope).
   const envOverride = { ...registeredBotcakeEnv(), MESSENGER_PAGE_TOKEN: "test-page-token" };
-  const menu = await postBotcake({ psid: SENDER_ID, text: "/menu" }, envOverride);
-  assert.ok(envelopeText(menu).includes("6. 🔗 روابط القاموس"), "menu lists the links item");
-  assert.ok(!envelopeText(menu).includes("شارك الكلمة"), "menu carries no share line");
+  const menu = await postBotcakeRecorded({ psid: SENDER_ID, text: "/menu" }, envOverride);
+  assert.equal(menu.envelope.text, "", "menu envelope cleared after direct send");
+  assert.ok(deliveredText(menu.calls).includes("6. 🔗 روابط القاموس"), "menu lists the links item");
+  assert.ok(!deliveredText(menu.calls).includes("شارك الكلمة"), "menu carries no share line");
   const byNumber = await postBotcakeRecorded({ psid: SENDER_ID, text: "6" }, envOverride);
   assertLinksFlow(byNumber);
   const byPayload = await postBotcakeRecorded({ psid: SENDER_ID, text: "", payload: "learn|links" }, envOverride);
@@ -189,33 +197,38 @@ test("a word card carries the share line with its m.me ref link", async () => {
 });
 
 test("text word_<id> opens that word's card directly", async () => {
-  const envelope = await postBotcake({ psid: SENDER_ID, text: `word_${AGAPETOS_ID}` }, botcakeEnv());
-  const text = envelopeText(envelope);
+  const { envelope, calls } = await postBotcakeRecorded({ psid: SENDER_ID, text: `word_${AGAPETOS_ID}` }, botcakeEnv());
+  const text = deliveredText(calls);
+  assert.equal(envelope.text, "", "envelope cleared after direct send");
   assert.ok(text.includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "card shows the word's Coptic headword");
   assert.ok(text.includes("حبيب"), "card shows the first meaning");
   assert.ok(text.includes(AGAPETOS_SHARE), "deep-linked card carries the share line");
 });
 
 test("text word_<id>_<lang> renders the card in that language", async () => {
-  const envelope = await postBotcake({ psid: SENDER_ID, text: `word_${AGAPETOS_ID}_en` }, botcakeEnv());
-  const text = envelopeText(envelope);
+  const { envelope, calls } = await postBotcakeRecorded({ psid: SENDER_ID, text: `word_${AGAPETOS_ID}_en` }, botcakeEnv());
+  const text = deliveredText(calls);
+  assert.equal(envelope.text, "", "envelope cleared after direct send");
   assert.ok(text.includes("beloved"), "English card shows the English translation");
   assert.ok(text.includes("Word:"), "English card uses English labels");
   assert.ok(text.includes(AGAPETOS_SHARE), "language card carries the share line");
 });
 
 test("payload word_<id> opens that word's card directly", async () => {
-  const envelope = await postBotcake({ psid: SENDER_ID, text: "", payload: `word_${AGAPETOS_ID}` }, botcakeEnv());
-  const text = envelopeText(envelope);
+  const { envelope, calls } = await postBotcakeRecorded({ psid: SENDER_ID, text: "", payload: `word_${AGAPETOS_ID}` }, botcakeEnv());
+  const text = deliveredText(calls);
+  assert.equal(envelope.text, "", "envelope cleared after direct send");
   assert.ok(text.includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "payload card shows the word's Coptic headword");
   assert.ok(text.includes(AGAPETOS_SHARE), "payload card carries the share line");
 });
 
 test("word_<unknown id> answers with the standard no-result text", async () => {
-  const byText = await postBotcake({ psid: SENDER_ID, text: "word_999999999" }, botcakeEnv());
-  assert.equal(envelopeText(byText), NO_RESULT_TEXT);
-  const byPayload = await postBotcake({ psid: SENDER_ID, text: "", payload: "word_999999999" }, botcakeEnv());
-  assert.equal(envelopeText(byPayload), NO_RESULT_TEXT);
+  const byText = await postBotcakeRecorded({ psid: SENDER_ID, text: "word_999999999" }, botcakeEnv());
+  assert.equal(byText.envelope.text, "", "envelope cleared after direct send");
+  assert.equal(deliveredText(byText.calls), NO_RESULT_TEXT);
+  const byPayload = await postBotcakeRecorded({ psid: SENDER_ID, text: "", payload: "word_999999999" }, botcakeEnv());
+  assert.equal(byPayload.envelope.text, "", "envelope cleared after direct send");
+  assert.equal(deliveredText(byPayload.calls), NO_RESULT_TEXT);
 });
 
 test("the share line never appears on a suggestion list or on /menu", async () => {
