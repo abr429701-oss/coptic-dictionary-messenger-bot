@@ -1418,6 +1418,61 @@ test("/start lists the parity commands; /help, /menu, /app, /about work; unknown
   assert.equal(await parity.handlePick(USER_PSID, ""), null);
 });
 
+test("menu label taps (8 Dec 2026): a quick-reply tap runs its item, never a search", async () => {
+  const parity = makeParity();
+  // The live bug: tapping "🎓 التعلم" answered "لا توجد نتائج" instead
+  // of the learning levels — Botcake forwards the tap as its bare title
+  // text, and no branch recognized the label.
+  await parity.handleText(USER_PSID, "/menu");
+  const learn = await parity.handleText(USER_PSID, "🎓 التعلم");
+  assert.match(learn.texts[0].text, /اختر المستوى/u);
+  assert.equal(learn.menuList.kind, "learn-home");
+  await parity.handleText(USER_PSID, "/menu");
+  const cert = await parity.handleText(USER_PSID, "🎓 الشهادة");
+  assert.match(cert.texts[0].text, /اختر مستوى الشهادة/u);
+  await parity.handleText(USER_PSID, "/menu");
+  const code = await parity.handleText(USER_PSID, "🔑 الرقم الكودي");
+  assert.match(code.texts[0].text, /اكتب رقم موبايلك/u);
+  await parity.handleText(USER_PSID, "/menu");
+  const links = await parity.handleText(USER_PSID, "🔗 روابط القاموس");
+  assert.match(links.texts[0].text, /روابط القاموس/u);
+  await parity.handleText(USER_PSID, "/menu");
+  const search = await parity.handleText(USER_PSID, "🔍 بحث");
+  assert.match(search.texts[0].text, /أرسل الكلمة التي تريد البحث عنها/u);
+  await parity.handleText(USER_PSID, "/menu");
+  const help = await parity.handleText(USER_PSID, "❓ مساعدة");
+  assert.match(help.texts[0].text, /المساعدة/u);
+  await parity.handleText(USER_PSID, "/menu");
+  const share = await parity.handleText(USER_PSID, "📣 مشاركة الإعلان");
+  assert.equal(share.shareReply, true);
+  await parity.handleText(USER_PSID, "/menu");
+  const name = await parity.handleText(USER_PSID, "✍️ اكتب اسمك بالقبطية");
+  assert.match(name.texts[0].text, /اكتب اسمك بالعربي أو بالإنجليزي/u);
+  // The emoji is what makes it a tap: the same words typed bare (no
+  // emoji) keep falling through to the dictionary search.
+  await parity.handleText(USER_PSID, "/menu");
+  assert.equal(await parity.handleText(USER_PSID, "بحث"), null);
+  assert.equal(await parity.handleText(USER_PSID, "الشهادة"), null);
+});
+
+test("lesson nav taps (8 Dec 2026): emoji'd nav titles and the bare exam title work", async () => {
+  const parity = makeParity();
+  await parity.handlePick(USER_PSID, "learn|lesson:m_learn_l1_03");
+  // The exam quick-reply title drops its emoji (Meta's 20-char cap):
+  // the tap arrives as bare "الامتحان الإلكتروني".
+  const exam = await parity.handleText(USER_PSID, "الامتحان الإلكتروني");
+  assert.ok(exam.texts.some((t) => /📝 الامتحان الإلكتروني: https:\/\/docs\.google\.com\/forms\/d\//u.test(t.text)), "bare exam title opens the exam link");
+  // Nav titles carry their button emoji — they still navigate.
+  const next = await parity.handleText(USER_PSID, "التالي ⏭");
+  assert.equal(next.lessonOpen, true, "التالي ⏭ opens the next lesson");
+  const prev = await parity.handleText(USER_PSID, "⏮ السابق");
+  assert.equal(prev.lessonOpen, true, "⏮ السابق opens the previous lesson");
+  const back = await parity.handleText(USER_PSID, "🔙 رجوع");
+  assert.equal(back.menuList.kind, "level", "🔙 رجوع returns to the level menu");
+  const home = await parity.handleText(USER_PSID, "🏠 الرئيسية");
+  assert.equal(home.menuList.kind, "menu", "🏠 الرئيسية returns to the main menu");
+});
+
 test("banned users get silence from parity handlers", async () => {
   const parity = makeParity({ isBanned: async (psid) => psid === USER_PSID });
   assert.deepEqual(await parity.handleText(USER_PSID, "/learn"), { texts: [], voiceUrl: null });

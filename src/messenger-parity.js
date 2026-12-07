@@ -158,6 +158,18 @@ export function foldDigits(value) {
     .replace(/[０-９]/gu, (d) => String(d.charCodeAt(0) - 0xff10));
 }
 
+// Menu-label folding for tap matching (8 Dec 2026): a quick-reply tap
+// arrives as its bare title text, so compare titles after stripping
+// Arabic diacritics/tatweel and collapsing whitespace. The emoji stays:
+// it is what distinguishes a tap ("🎓 التعلم") from a typed word
+// ("التعلم"), which must keep reaching search/FAQ.
+function foldMenuLabel(value) {
+  return String(value ?? "")
+    .replace(/[\u064B-\u0652\u0670\u0640]/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
 // Messenger has no alignment control: a line's base direction comes from
 // its first strong character, so a numbered Arabic line ("1. الأوامر…")
 // or an emoji-led line can flip to the wrong side — Arabic must sit
@@ -1352,11 +1364,18 @@ export function createMessengerParity(deps = {}) {
   }
 
   async function commit(senderId, state, patch) {
-    const next = { ...state };
+    // Mutate the in-request state in place (8 Dec 2026): several flows
+    // commit a clear (e.g. /menu clears getcodeStep) and then a plan
+    // function commits again with the same state object — without the
+    // mutation the second commit re-saves the stale values the first
+    // commit just cleared, resurrecting the flow for the next message
+    // (a menu tap after /menu was swallowed by the get-code phone step).
+    // No caller uses the return value; the saved copy is the same state.
     for (const [key, value] of Object.entries(patch)) {
-      if (value === undefined) delete next[key];
-      else next[key] = value;
+      if (value === undefined) delete state[key];
+      else state[key] = value;
     }
+    const next = { ...state };
     try {
       await saveState(String(senderId), next);
     } catch {
@@ -3929,7 +3948,11 @@ export function createMessengerParity(deps = {}) {
     const state = await load(senderId);
     const folded = foldDigits(text);
     const isCommand = text.startsWith("/");
-    const norm = folded;
+    // Nav words arrive with their button emoji ("⏮ السابق", "التالي ⏭",
+    // "🔙 رجوع", "🏠 الرئيسية"): strip leading/trailing symbols so the
+    // nav branches below still recognize them. norm is only used for nav
+    // checks, never for search or codes.
+    const norm = folded.replace(/^[^\p{L}\p{N}/]+/gu, "").replace(/[^\p{L}\p{N}]+$/gu, "");
 
     // Pending broadcast (admin only): "نعم" confirms, "إلغاء" cancels.
     // Checked before the learn flows, so a confirmation is never
@@ -4024,9 +4047,12 @@ export function createMessengerParity(deps = {}) {
       // Telegram reply-keyboard tap. A tap never searches and never goes
       // through the cert/get-code waits below. The old "🎙 سجّل الشفوي"
       // record label is NOT matched anymore (attendance is gone, 29 Nov
-      // 2026): typing it falls through to dictionary search.
+      // 2026): typing it falls through to dictionary search. The exam
+      // quick-reply title drops its emoji (Meta's 20-char cap), so the
+      // tap arrives as bare "الامتحان الإلكتروني" — match that too
+      // (8 Dec 2026).
       const lessonItemKey = text === LESSON_ORAL_BUTTON ? "oral"
-        : text === LESSON_EXAM_BUTTON ? "exam"
+        : text === LESSON_EXAM_BUTTON || text === "الامتحان الإلكتروني" ? "exam"
         : text === LESSON_EXERCISE_BUTTON ? "exercise" : null;
       if (lessonItemKey) {
         return sendLessonItem(senderId, state, lessonItemKey);
@@ -4088,6 +4114,25 @@ export function createMessengerParity(deps = {}) {
         return textPlan(`⚠️ الرقم خارج القائمة الحالية (1–${list.items?.length ?? 0}).`);
       }
       return null;
+    }
+
+    // Label tap from the live menu (8 Dec 2026, live bug: tapping "🎓
+    // التعلم" answered "لا توجد نتائج"): Botcake's flow forwards a
+    // quick-reply tap as its bare TITLE text — the JSON API body carries
+    // no payload variable — so the tap never reaches handlePick. Match
+    // the text against the live menu's item labels and run the item,
+    // exactly like the bare-number pick above. The emoji stays part of
+    // the match: a typed "بحث" or "الشهادة" (no emoji) must keep
+    // reaching the dictionary search. Lesson-nav taps are NOT matched
+    // here: lesson items are matched above (exact label) and nav words
+    // below (emoji-stripped norm).
+    if (state.menuList && state.menuList.kind !== "learn-nav") {
+      const list = state.menuList;
+      const wanted = foldMenuLabel(folded);
+      if (wanted) {
+        const item = list.items?.find((it) => foldMenuLabel(it.label ?? "") === wanted);
+        if (item) return dispatchMenuItem(senderId, state, list, item);
+      }
     }
 
     // Paging / back (lesson nav uses the remembered lesson; menus are
