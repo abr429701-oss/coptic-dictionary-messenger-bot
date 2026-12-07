@@ -123,7 +123,7 @@ test("lesson open: video sent directly before the choice text, envelope cleared"
   assert.ok(replies.some((q) => q.payload === "learn|item:exam:m_learn_l1_03"), "exam item quick reply rides");
   assert.notDeepEqual(
     replies.map((q) => q.title),
-    ["/start", "/learn", "/menu", "/random", "/contact"],
+    ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"],
     "lesson replies, not the five fixed buttons",
   );
 });

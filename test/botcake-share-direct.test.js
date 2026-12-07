@@ -127,7 +127,7 @@ test("/share: announcement text first, then poster image, then closing share-ask
   // The five fixed nav buttons ride on the closing line (the last text).
   const last = direct[direct.length - 1].body.message;
   assert.equal(last.quick_replies?.length, 5, "five fixed nav buttons on the closing line");
-  assert.deepEqual(last.quick_replies.map((q) => q.title), ["/start", "/learn", "/menu", "/random", "/contact"]);
+  assert.deepEqual(last.quick_replies.map((q) => q.title), ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"]);
   // No quick replies on the announcement chunks (they are not last).
   for (const d of direct.slice(0, -1)) {
     assert.equal(d.body.message.quick_replies, undefined, "announcement chunks carry no quick replies");

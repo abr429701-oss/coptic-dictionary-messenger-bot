@@ -2005,19 +2005,7 @@ export default {
       // (the flow sends the video ~17s later). Deliberately not fixed
       // with a long delay here — holding the Botcake API call open
       // risks its timeout.
-      // Same bug, twelfth face (7 Dec 2026, user order: sequential
-      // buttons — after every list the options must appear as buttons,
-      // not just the five fixed ones): menu plans (main menu, levels,
-      // level menus, cert picker — plan.menuList) and dictionary-list
-      // plans (search results, did-you-mean — plan.listIndices) carry
-      // their own quick replies in the plan, but the Botcake flow never
-      // reads envelope.quick_replies, so on the envelope path the user
-      // only ever saw the five fixed buttons. They ride the direct
-      // send too, so the options of THIS turn appear as buttons below
-      // it. Meta caps a message at 13 quick replies, so a 23-item
-      // level menu shows buttons for the first 13 and the rest stay
-      // pickable by number (the numbered text list is unchanged).
-      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply || plan?.linksReply || plan?.emojiReply || plan?.menuList || plan?.listIndices) && envelope.text && !isFirstEver) {
+      if ((plan?.wordCard || plan?.nameCompleted || plan?.getCodeReply || plan?.copticNameReply || plan?.lessonOpen || plan?.quizFinished || plan?.quizAnswer || plan?.oralPhotoFirst || plan?.faqReply || plan?.linksReply || plan?.emojiReply) && envelope.text && !isFirstEver) {
         try {
           // Lesson open (29 Nov 2026, user order: video FIRST, then
           // the choice list — L2: video, then summary, then choices):
@@ -2074,10 +2062,7 @@ export default {
             /* no quick replies in the envelope */
           }
           if (!quickReplies.length) {
-            // The five fixed nav buttons, as slash commands (user order
-            // 7 Dec 2026: the button text IS the command — same as the
-            // Botcake flow's Content #7 since the rename).
-            quickReplies = ["/start", "/learn", "/menu", "/random", "/contact"].map((title) => ({
+            quickReplies = ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"].map((title) => ({
               title,
               payload: title,
             }));
@@ -2088,10 +2073,11 @@ export default {
             const isLast = i === chunks.length - 1;
             const msg = { text: chunks[i] };
             if (isLast && quickReplies.length) {
-              // buildQuickReplies caps at Meta's 13-per-message limit
-              // and truncates titles to 20 chars: a 23-item level menu
-              // shows buttons for the first 13, the rest by number.
-              msg.quick_replies = buildQuickReplies(quickReplies);
+              msg.quick_replies = quickReplies.map((q) => ({
+                content_type: "text",
+                title: String(q.title ?? "").slice(0, 20),
+                payload: String(q.payload ?? ""),
+              }));
             }
             const sent = await sendMessengerMessage(env, input.psid, msg, globalThis.fetch);
             if (!sent.ok) {
@@ -2137,7 +2123,7 @@ export default {
             /* no quick replies in the envelope */
           }
           if (!quickReplies.length) {
-            quickReplies = ["/start", "/learn", "/menu", "/random", "/contact"].map((title) => ({
+            quickReplies = ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"].map((title) => ({
               title,
               payload: title,
             }));
@@ -2206,7 +2192,7 @@ export default {
             /* no quick replies in the envelope */
           }
           if (!quickReplies.length) {
-            quickReplies = ["/start", "/learn", "/menu", "/random", "/contact"].map((title) => ({
+            quickReplies = ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"].map((title) => ({
               title,
               payload: title,
             }));
