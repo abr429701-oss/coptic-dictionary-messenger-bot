@@ -124,7 +124,7 @@ function assertLinksFlow({ envelope, calls }) {
   assert.ok(!texts.some((t) => t.body.message.text.includes(SHARE_CLOSING_TEXT)), "no closing share-ask line on /links");
   const last = texts[texts.length - 1].body.message;
   assert.equal(last.quick_replies?.length, 5, "five fixed nav buttons on the last chunk");
-  assert.deepEqual(last.quick_replies.map((q) => q.title), ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"]);
+  assert.deepEqual(last.quick_replies.map((q) => q.title), ["/start", "/learn", "/menu", "/random", "/contact"]);
   for (const t of texts.slice(0, -1)) {
     assert.equal(t.body.message.quick_replies, undefined, "earlier chunks carry no quick replies");
   }
@@ -164,11 +164,21 @@ test("/links sends the 12-link list only: all 12 links, no announcement, no post
 
 test("/menu lists روابط القاموس, and picking it (number 6 or payload) runs the /links flow", async () => {
   // Same token note as the /links test above: the links flow's direct
-  // sends need a page token to land (and clear the envelope).
+  // sends need a page token to land (and clear the envelope). The menu
+  // itself now rides the direct send too (7 Dec 2026, sequential
+  // buttons), so the menu text is read from the direct sends, not the
+  // envelope.
   const envOverride = { ...registeredBotcakeEnv(), MESSENGER_PAGE_TOKEN: "test-page-token" };
-  const menu = await postBotcake({ psid: SENDER_ID, text: "/menu" }, envOverride);
-  assert.ok(envelopeText(menu).includes("6. 🔗 روابط القاموس"), "menu lists the links item");
-  assert.ok(!envelopeText(menu).includes("شارك الكلمة"), "menu carries no share line");
+  const menu = await postBotcakeRecorded({ psid: SENDER_ID, text: "/menu" }, envOverride);
+  const menuText = menu.calls
+    .filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string")
+    .map((c) => c.body.message.text).join("\n");
+  assert.ok(menuText.includes("6. 🔗 روابط القاموس"), "menu lists the links item");
+  assert.ok(!menuText.includes("شارك الكلمة"), "menu carries no share line");
+  const menuReplies = menu.calls
+    .filter((c) => c.url === MESSENGER_SEND_URL && Array.isArray(c.body?.message?.quick_replies))
+    .flatMap((c) => c.body.message.quick_replies);
+  assert.ok(menuReplies.some((q) => q.payload === "learn|links"), "links item is a button");
   const byNumber = await postBotcakeRecorded({ psid: SENDER_ID, text: "6" }, envOverride);
   assertLinksFlow(byNumber);
   const byPayload = await postBotcakeRecorded({ psid: SENDER_ID, text: "", payload: "learn|links" }, envOverride);

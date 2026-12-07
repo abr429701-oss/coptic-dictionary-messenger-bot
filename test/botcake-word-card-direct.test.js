@@ -95,7 +95,7 @@ test("existing user pick: card text sent directly, envelope text cleared", async
   assert.match(card, /النوع:/u, "card carries the kind");
   assert.match(card, /الأصل:/u, "card carries the origin");
   const replies = direct[0].body.message.quick_replies ?? [];
-  assert.deepEqual(replies.map((q) => q.title), ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"]);
+  assert.deepEqual(replies.map((q) => q.title), ["/start", "/learn", "/menu", "/random", "/contact"]);
 });
 
 // Name completion (live bug 23 Nov 2026): a new user types their name
@@ -135,14 +135,24 @@ test("new user first word: name prompt only, no word-card double send", async ()
   assert.match(direct[0].body.message.text, /الرجاء إدخال اسمك/u, "direct send is the name prompt");
 });
 
-// A non-card reply (the suggestions list) still goes through the flow:
-// the Worker sends nothing directly and the envelope keeps the text.
-test("suggestions list: no direct send, envelope keeps the text", async () => {
+// A non-card reply (the suggestions list) now rides the direct send
+// too (7 Dec 2026, sequential buttons): the word options appear as
+// pick buttons below the list, and the envelope is cleared (no double
+// from the flow).
+test("suggestions list: word options sent directly as buttons, envelope cleared", async () => {
   const kv = fakeKv();
   kv.store.set(`user:msgr:${PSID}`, { name: "Tester" });
   const calls = [];
   const { envelope } = await postBotcake({ psid: PSID, text: "مال" }, kv, calls);
-  assert.match(envelope.text, /اختر من الاقتراحات التالية:/u, "envelope carries the list");
-  assert.equal(envelope.has_text, "yes");
-  assert.equal(directTextSends(calls).length, 0, "no direct send for a list");
+  assert.equal(envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(envelope.has_text, "no");
+  assert.equal(envelope.quick_replies, "", "envelope quick replies cleared");
+  const direct = directTextSends(calls);
+  assert.ok(direct.length >= 1, "list sent directly");
+  const allDirect = direct.map((d) => d.body.message.text).join("\n");
+  assert.match(allDirect, /اختر من الاقتراحات التالية:/u, "direct send carries the list");
+  const last = direct[direct.length - 1];
+  const replies = last.body.message.quick_replies ?? [];
+  assert.ok(replies.length >= 1 && replies.length <= 13, "word picks are buttons, within Meta cap");
+  assert.ok(replies.some((q) => typeof q.payload === "string" && q.payload.startsWith("pick|")), "pick payloads ride");
 });

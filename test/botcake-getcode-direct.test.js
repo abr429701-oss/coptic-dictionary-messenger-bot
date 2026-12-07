@@ -152,7 +152,7 @@ test("get-code name turn: whole reply text, then example image, envelope cleared
   );
   assert.deepEqual(
     (images[0].body.message.quick_replies ?? []).map((q) => q.title),
-    ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"],
+    ["/start", "/learn", "/menu", "/random", "/contact"],
     "five navigation buttons ride on the last message (the image)",
   );
   assert.equal((direct[0].body.message.quick_replies ?? []).length, 0, "no buttons on the text — they ride the image");
