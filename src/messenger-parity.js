@@ -1105,7 +1105,10 @@ export function isBroadcastCancel(text) {
 export function normalizeTargetPsid(arg) {
   const raw = foldDigits(String(arg ?? "").trim()).replace(/^msgr:/u, "");
   const digits = raw.replace(/\D/gu, "");
-  if (!/^\d{7,16}$/u.test(digits)) return null;
+  // PSIDs are Facebook-assigned numeric strings; real ones are 17 digits
+  // (e.g. 29418008754528414) — the old {7,16} cap rejected every one of
+  // them, so /ban /tempban /unban /userinfo all answered with usage text.
+  if (!/^\d{7,19}$/u.test(digits)) return null;
   return digits;
 }
 

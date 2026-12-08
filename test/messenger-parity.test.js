@@ -1233,6 +1233,8 @@ test("ban parsing: target, temp hours, reason; self-ban and admin-ban denied", a
   assert.equal(parseBanArgs("abc").psid, null);
   assert.equal(normalizeTargetPsid("msgr:123456789"), "123456789");
   assert.equal(normalizeTargetPsid("12"), null);
+  assert.equal(normalizeTargetPsid("29418008754528414"), "29418008754528414");
+  assert.deepEqual(parseBanArgs("29418008754528414 2h"), { psid: "29418008754528414", hours: 2, reason: "" });
   const parity = makeParity();
   const banned = await parity.handleText(ADMIN_PSID, "/ban 555666777 24h سبام");
   assert.match(banned.texts[0].text, /تم حظر 555666777 لمدة 24 ساعة — سبام/u);
