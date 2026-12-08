@@ -55,6 +55,8 @@ import {
   getUserHistory,
   isBanned,
   bannedSet,
+  bansCache,
+  invalidateCache,
   FIRST_TIME_TEXT,
   NAME_RETRY_TEXT,
   isValidFullName,
