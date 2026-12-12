@@ -67,7 +67,7 @@ jobs:
     if: ${{ needs.sync.outputs.deploy == 'true' }}
     runs-on: ubuntu-latest
     env:
-CLOUDFLARE_API_TOKEN: <redacted>
+      CLOUDFLARE_API_TOKEN: <redacted>
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Check out repository (latest main)
