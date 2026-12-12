@@ -11,25 +11,29 @@ import assert from "node:assert/strict";
 import { matchFaq, faqAnswerFor, translateContentWordCount, FAQ_ANSWERS, FAQ_INTENTS, normalizeFaqText, extractFaqName, faqTokens } from "../src/faq.js";
 
 // The pointer answers (A1–A7) are GONE: the caller enters the flow
-// directly, so there is no pointer text to assert. Two direct replies
-// survive: A8 (a phrase translation is unavailable) and codeError (the
-// user's exact words + his Facebook page link, Messenger only).
+// directly, so there is no pointer text to assert. Three direct replies
+// survive: A8 (a phrase translation is unavailable), codeError (the
+// user's exact words + his Facebook page link, Messenger only) and
+// pronounceAny («نعم، قم بكتابة أي كلمة للبحث»).
 const A8 = "الخاصية دي غير متاحة";
 const CODE_ERROR_REPLY = "تواصل مع المسؤول لحل مشكلتك\nhttps://www.facebook.com/ebram55";
+const PRONOUNCE_ANY_REPLY_TOP = "نعم، قم بكتابة أي كلمة للبحث";
 
-test("direct entry: no pointer answers remain — only the two direct replies", () => {
+test("direct entry: no pointer answers remain — only the three direct replies", () => {
   assert.equal(FAQ_ANSWERS.translatePhrase, A8);
   assert.equal(FAQ_ANSWERS.codeError, CODE_ERROR_REPLY);
+  assert.equal(FAQ_ANSWERS.pronounceAny, PRONOUNCE_ANY_REPLY_TOP);
   for (const [intent, answer] of Object.entries(FAQ_ANSWERS)) {
     assert.ok(!answer.includes("اكتب الأمر"), `${intent}: no pointer text`);
     assert.ok(!answer.includes("اضغط"), `${intent}: no اضغط`);
   }
   assert.deepEqual(
     [...FAQ_INTENTS].sort(),
-    ["botinfo", "certificate", "codeError", "download", "electronicExam", "getcode", "learning", "name", "oralQuiz", "translatePhrase"].sort(),
+    ["botinfo", "certificate", "codeError", "donate", "download", "electronicExam", "getcode", "learning", "name", "oralQuiz", "pronounceAny", "pronounceWord", "translatePhrase"].sort(),
   );
   // The matcher returns an intent to ENTER, never an answer to send —
-  // except translatePhrase, whose answer IS the direct reply.
+  // except translatePhrase, codeError and pronounceAny, whose answers
+  // ARE the direct replies.
   assert.equal(matchFaq("عايز اتعلم قبطي")?.answer, undefined);
   assert.equal(matchFaq("عايز الشهادة")?.answer, undefined);
   assert.equal(matchFaq("عايز الكود")?.answer, undefined);
@@ -292,6 +296,59 @@ test("A4 download: install the app/program", () => {
   }
 });
 
+// /donate (user order 10 Dec 2026): every listed phrase triggers the
+// donate reply — including the bare words «تبرع» / "donate", which are
+// a DELIBERATE exception to the single-token guardrail (they are the
+// donate ask, not a lookup), and «التبرع» / «اتبرع» with diacritics
+// or alef variants folded. A named dictionary word never triggers:
+// «سلام», a Coptic word, "grace", a bare "support"/"donation"/«ادعم»
+// with no donate context, and the slash command itself never reaches
+// the matcher (parity handles /donate).
+test("donate: every listed phrase triggers; dictionary words never do", () => {
+  for (const text of [
+    "تبرع",
+    "التبرع",
+    "تبرع؟",
+    "عايز اتبرع",
+    "عايزة اتبرع",
+    "أنا عايز أتبرع",
+    "أنا عايزة أتبرع",
+    "عايزه اتبرع",
+    "ازاي اتبرع",
+    "ادعم القاموس",
+    "عايز ادعم القاموس",
+    "ساهم في القاموس",
+    "donate",
+    "Donate",
+    "how can I donate",
+    "i want to donate",
+    "I want to donate to the dictionary",
+    "support the dictionary",
+    "how can I support the dictionary",
+    "عايز اتبرع للقاموس",
+    "ازاي اتبرع للقاموس",
+    "عايزاتبرع",
+  ]) {
+    assert.equal(matchFaq(text)?.intent, "donate", text);
+  }
+  for (const text of [
+    "سلام",
+    "ⲁⲅⲁⲡⲏ",
+    "grace",
+    "support",
+    "donation",
+    "ادعم",
+    "ساهم",
+    "التطبيق",
+    "/donate",
+  ]) {
+    assert.equal(matchFaq(text), null, text);
+  }
+  // «يعني ايه تبرع» stays a meaning question (searches تبرع), not a
+  // donate ask — the meaning framing runs before the intents.
+  assert.equal(matchFaq("يعني ايه تبرع")?.intent, "meaningWord");
+});
+
 test("A5 certificate: شهادة + action context", () => {
   for (const text of [
     "ازاي اخد الشهادة",
@@ -416,8 +473,63 @@ test("meaning extraction fires only on the framing pattern, with exactly one wor
   assert.equal(matchFaq("عايز اعرف معنى الرقم الكودي")?.intent, "getcode");
   // «اعرف» without «كلمه» is not the framing: get-code still wins.
   assert.equal(matchFaq("عايز اعرف الكود")?.intent, "getcode");
-  // «يعني» without «كلمه»/«اعرف» is not the framing: falls through.
-  assert.equal(matchFaq("يعني ايه بوت"), null);
+  // «يعني» without «كلمه»/«اعرف» is not the meaning framing — but
+  // «يعني ايه بوت» still asks what a bot is, so the bot-info intent
+  // answers it (the يعني + بوت rule), never a meaning extraction.
+  assert.equal(matchFaq("يعني ايه بوت")?.intent, "botinfo");
+});
+
+test("bot info: «اشرح البوت» / «explain this bot» / «البوت ده ايه» open the main menu", () => {
+  for (const text of [
+    "اشرح البوت دا",
+    "اشرح البوت ده",
+    "اشرحلي البوت",
+    "اشرحلي البوت ده",
+    "اشرح لي البوت",
+    "شرح البوت",
+    "عايز شرح البوت",
+    "عايز شرح للبوت",
+    "البوت ده ايه",
+    "ايه البوت ده",
+    "explain this bot",
+    "explain the bot",
+    "what is this bot",
+  ]) {
+    assert.equal(matchFaq(text)?.intent, "botinfo", text);
+  }
+  // «اشرحلي كلمة سلام» has no «بوت» token: it is NOT bot-info.
+  assert.notEqual(matchFaq("اشرحلي كلمة سلام")?.intent, "botinfo");
+  assert.equal(matchFaq("اشرحلي كلمة سلام"), null);
+});
+
+test("meaning of a word: «يعني ايه X» / «X يعني ايه» searches X itself", () => {
+  for (const [text, word] of [
+    ["يعني ايه مريم", "مريم"],
+    ["مريم يعني ايه", "مريم"],
+    ["يعني ايه سلام", "سلام"],
+  ]) {
+    const hit = matchFaq(text);
+    assert.equal(hit?.intent, "meaningWord", text);
+    assert.equal(hit?.word, word, text);
+    assert.equal(hit?.answer, undefined, text);
+  }
+  // A feature word is never the meaning word: the intents decide.
+  assert.equal(matchFaq("يعني ايه الكود")?.intent, "getcode");
+  assert.equal(matchFaq("يعني ايه تعلم")?.intent, "learning");
+  assert.equal(matchFaq("يعني ايه الشهاده")?.intent, "certificate");
+  assert.equal(matchFaq("يعني ايه البوت")?.intent, "botinfo");
+  // The same guard on the existing «ايه معنى X» branch: «الكود» is
+  // a feature word, not a dictionary word to look up.
+  assert.equal(matchFaq("ايه معنى الكود")?.intent, "getcode");
+  assert.equal(matchFaq("ايه معنى الشهاده")?.intent, "certificate");
+  assert.equal(matchFaq("ايه معنى تعلم")?.intent, "learning");
+  // Negatives: no content word → null; a translate verb is not a
+  // meaning word (translatePhrase, unchanged); several content words
+  // → no extraction, the code-error reply wins untouched.
+  assert.equal(matchFaq("يعني ايه"), null);
+  assert.equal(matchFaq("يعني ايه ترجم")?.intent, "translatePhrase");
+  assert.notEqual(matchFaq("يعني ايه ترجم")?.intent, "meaningWord");
+  assert.equal(matchFaq("يعني ايه الكود بتاعي غلط")?.intent, "codeError");
 });
 
 test("no match: bare single words fall through to dictionary search", () => {
@@ -469,7 +581,6 @@ test("EXCLUDED: the exam-gating question has no answer, in any phrasing", () => 
 
 test("no match: plain questions with no FAQ intent", () => {
   for (const text of [
-    "اكتب اسمي",
     "ايه ده",
     "السلام عليكم",
     // Writing in Coptic with no name word is a keyboard question —
@@ -478,6 +589,10 @@ test("no match: plain questions with no FAQ intent", () => {
   ]) {
     assert.equal(matchFaq(text), null, text);
   }
+  // «اكتب اسمي» IS a name ask (user 8 Dec 2026: «اكتبلي اسم ...» is a
+  // name ask) — it enters the name flow with the registered name, like
+  // «عايز اسمي» already does.
+  assert.deepEqual(matchFaq("اكتب اسمي"), { intent: "name", name: undefined });
 });
 
 // ---------------------------------------------------------------------------
@@ -560,6 +675,52 @@ test("A2 learning (EN/DE/FR): learn / start / lessons / levels / pronunciation",
   for (const text of ["what does learn mean", "was bedeutet lernen", "que signifie apprendre", "يعني ايه تعلم"]) {
     assert.equal(matchFaq(text)?.intent, "learning", text);
   }
+});
+
+// Pronounce ANY word (user order Dec 2026): the student asks the bot
+// to pronounce any word, naming none — the direct reply «نعم، قم
+// بكتابة أي كلمة للبحث». Runs BEFORE learning: the pronounce verb
+// would otherwise reach the learning intent.
+const PRONOUNCE_ANY_REPLY = "نعم، قم بكتابة أي كلمة للبحث";
+
+test("pronounce any word: verb + any-marker + word, no extra content word", () => {
+  assert.equal(FAQ_ANSWERS.pronounceAny, PRONOUNCE_ANY_REPLY);
+  for (const text of [
+    "قبطي انطقلي اي كلمه",
+    "انطقلي اي كلمه",
+    "انطق لي أي كلمة",
+    "ممكن تنطقلي اي كلمة",
+    "pronounce any word",
+    "say any word",
+    "please pronounce any word",
+    "pronounce any coptic word",
+    "irgendein Wort",
+    "n'importe quel mot",
+  ]) {
+    assert.equal(matchFaq(text)?.intent, "pronounceAny", text);
+    assert.equal(matchFaq(text)?.answer, PRONOUNCE_ANY_REPLY, text);
+  }
+  assert.equal(faqAnswerFor("انطقلي اي كلمه"), PRONOUNCE_ANY_REPLY);
+  // A specific named word is NOT pronounceAny: it goes to the
+  // dictionary search for THAT word (never learning, never
+  // pronounceAny). «ايه» is not «اي»: the any-marker is missing, and
+  // the extra word سلام blocks the match either way.
+  for (const text of ["ايه نطق كلمه سلام", "انطقلي اي كلمه سلام"]) {
+    assert.deepEqual(matchFaq(text), { intent: "pronounceWord", word: "سلام" }, text);
+  }
+  // A feature word is never the word to look up: «ايه نطق كلمه
+  // الكود» is a get-code question.
+  assert.equal(matchFaq("ايه نطق كلمه الكود")?.intent, "getcode");
+  // Guardrails: «ازاي انطق حرف الالف» stays learning (a letter, not
+  // a word, and no «اي» + «كلمه» pair); a Coptic word stays a
+  // dictionary search (null).
+  assert.equal(matchFaq("ازاي انطق حرف الالف")?.intent, "learning");
+  assert.equal(matchFaq("ايه نطق كلمه ⲁⲃⲃⲁ"), null);
+  // Pronunciation of letters in EN/DE/FR stays learning too.
+  assert.equal(matchFaq("how do I pronounce Coptic letters")?.intent, "learning");
+  assert.equal(matchFaq("comment prononcer les lettres coptes")?.intent, "learning");
+  // No any-marker («عايز انطق كلمه») is not pronounceAny either.
+  assert.equal(matchFaq("عايز انطق كلمه")?.intent, "learning");
 });
 
 test("A3 bot info (EN/DE/FR)", () => {
@@ -871,6 +1032,11 @@ test("name extraction: the name rides with the intent, or null when none is give
     ["عايز اسم جرجس", "جرجس"],
     ["محتاج اسم مينا ضروري", "مينا"],
     ["عايز اسم مينا جرجس", "مينا جرجس"],
+    // Two-part names stay whole (user 8 Dec 2026: «روماني صفوت» is
+    // one two-part name — the bot must write both parts).
+    ["اكتبلي اسم روماني صفوت", "روماني صفوت"],
+    ["محتاج اسم روماني صفوت", "روماني صفوت"],
+    ["اكتبلي اسم مينا", "مينا"],
     ["I need the name Mina", "Mina"],
     ["I want the name George", "George"],
     ["ich brauche den Namen Mina", "Mina"],
@@ -1026,7 +1192,7 @@ test("round-3 negatives: no admin contact, no other-language lessons, typos stay
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
 import { copticNameReply } from "../src/coptic-name.js";
-import { SHARE_CLOSING_TEXT, LINKS_TEXT } from "../src/messenger-parity.js";
+import { SHARE_CLOSING_TEXT, LINKS_TEXT, DONATE_TEXT } from "../src/messenger-parity.js";
 
 const BOTCAKE_SECRET = "test-botcake-secret";
 const PAGE_TOKEN = "test-page-token";
@@ -1164,6 +1330,33 @@ test("e2e /botcake: code-error question gets the exact reply + the admin page li
   assert.equal(direct.length, 1, "exactly one direct text send for the reply");
   assert.equal(direct[0].body.message.text, CODE_ERROR_REPLY, "the user's exact words + his page link, verbatim");
   assert.ok(direct[0].body.message.text.includes("https://www.facebook.com/ebram55"), "the admin page link rides along");
+});
+
+// /donate (10 Dec 2026, short reply; PHASE 2: standalone donations
+// page): the donate ask — Arabic phrase and English phrase alike —
+// gets the donate text itself, WHOLE in one direct send (two lines:
+// the short line + the standalone donations-page link), with the
+// envelope cleared so the flow sends nothing and leaves no stale text
+// behind. No payment details ride along — the page carries them.
+test("e2e /botcake: donate question gets the donate text whole, in one direct send", async () => {
+  for (const text of ["عايز اتبرع", "أنا عايز أتبرع", "how can I donate"]) {
+    const kv = namedKv();
+    const calls = [];
+    const { envelope } = await postBotcake({ psid: PSID, text }, kv, calls);
+    assert.equal(envelope.text, "", "envelope text cleared after direct send");
+    assert.equal(envelope.text2, "", "envelope text2 cleared");
+    assert.equal(envelope.text3, "", "envelope text3 cleared");
+    assert.equal(envelope.has_text, "no");
+    const direct = directTextSends(calls);
+    assert.equal(direct.length, 1, `exactly one direct text send for ${text}`);
+    assert.equal(direct[0].body.message.text, DONATE_TEXT, "the donate text verbatim, whole, unsplit");
+    assert.equal([...DONATE_TEXT].length, 88, "donate text is 88 chars");
+    assert.equal(DONATE_TEXT, `يمكنك التبرع للقاموس القبطي الناطق عن طريق:\nhttps://copticdictionry.neocities.org/donate`, "the donate text verbatim, two lines");
+    assert.ok(DONATE_TEXT.includes("https://copticdictionry.neocities.org/donate"), "donate link is the Neocities donations page");
+    assert.ok(!DONATE_TEXT.includes("github.io/coptic-dictionary-web/donate"), "old GitHub Pages donate link is gone");
+    assert.ok(!DONATE_TEXT.includes("ipn.eg"), "no payment link in the donate text");
+    assert.ok(!DONATE_TEXT.includes("ko-fi"), "no payment link in the donate text");
+  }
 });
 
 test("e2e /botcake: get-code question starts the flow at the phone step", async () => {
@@ -1307,10 +1500,11 @@ test("e2e /botcake: download question sends the /links list itself (all 12 links
 test("e2e /botcake: slash rule — slash commands act, bare names are dictionary searches", async () => {
   // Slash commands act through the parity layer.
   const slashCases = [
-    ["/start", /الأوامر:/u, "welcome text"],
+    ["/start", /اكتب الأمر باللغة الإنجليزية مع علامة \/ لاستدعاء طلبك:/u, "welcome text"],
     ["/links", /روابط القاموس القبطي/u, "links list"],
     ["/getcode", /📱 اكتب رقم موبايلك:/u, "phone prompt"],
-    ["/learnhere", /📖 القاموس القبطي — القائمة/u, "main menu"],
+    ["/menu", /📖 القاموس القبطي — القائمة/u, "main menu"],
+    ["/learnhere", /🎓 التعلم — اختر المستوى:/u, "learn levels"],
     ["/copticname", /✍️ اكتب اسمك بالعربي أو بالإنجليزي:/u, "ask-name prompt"],
   ];
   for (const [text, pattern, label] of slashCases) {

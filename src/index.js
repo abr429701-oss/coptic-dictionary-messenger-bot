@@ -34,6 +34,8 @@ import {
   messengerAttachmentMessage,
   messengerTextMessage,
   MESSENGER_PICK_PREFIX,
+  WELCOME_VOICE_URL,
+  HOWTO_VIDEO_URL,
 } from "./messenger.js";
 import {
   createMessengerParity,
@@ -45,6 +47,7 @@ import {
 } from "./messenger-parity.js";
 import { createDispatchCommands } from "./dispatch-commands.js";
 import { matchFaq } from "./faq.js";
+import { logDonateHit, GETCODE_REGISTRY_BASE_URL } from "./getcode.js";
 import { parseEmojiOnly, EMOJI_FALLBACK_TEXT } from "./emoji-reply.js";
 import { copticNameReply } from "./coptic-name.js";
 import { suggestSimilar, recordById, translationInLanguage } from "./new-features.js";
@@ -602,7 +605,7 @@ export default {
     // record, so /users shows it; the sheet push uses the
     // `msgr:<PSID>` id, the same id /syncusers already writes for
     // Messenger users. Returns a plan, or null to fall through.
-    async function messengerNameGate(env, senderId, trimmed, ctx) {
+    async function messengerNameGate(env, senderId, trimmed, ctx, resolveFaqPlan = null) {
       if (!env?.USERS || senderId == null) return null;
       const text = String(trimmed ?? "").trim();
       try {
@@ -611,6 +614,16 @@ export default {
         /* a failed ban check never blocks the message */
       }
       const record = await getUser(env, `msgr:${senderId}`);
+      // A record holding ONLY the welcomeVoiceSent flag (10 Dec 2026:
+      // the welcome-voice wrapper persists the flag on a first message
+      // that created no record of its own, e.g. /help) is still a
+      // brand-new user: without this the gate below would read "a
+      // record exists" and never ask them for their name. Any other
+      // field (a name, awaitingName, parity state from a /learn menu,
+      // ...) means the pre-existing behavior stands — the user is
+      // treated as already seen, exactly as before the voice feature.
+      const isWelcomeVoiceOnlyRecord =
+        Boolean(record?.welcomeVoiceSent) && Object.keys(record).length === 1;
       const isStart = text === "/start" || text.startsWith("/start ");
       // /start: a user with a stored name falls through to the parity
       // welcome; a user without one is asked, and any open cert /
@@ -626,21 +639,26 @@ export default {
         await saveUser(env, `msgr:${senderId}`, next);
         return { texts: [{ text: FIRST_TIME_TEXT }], voiceUrl: null };
       }
-      // Brand-new user (no record at all) sending any non-command text
-      // — a word, a like/sticker, anything: ask for the name FIRST,
-      // before any dictionary answer. Messenger has no side menu that
-      // forces /start, so without this a new user who types a word or
-      // sends a like gets dictionary results (word suggestions) without
-      // ever being asked for their name — the flow the user flagged on
-      // 2026-11-23 (new-device test: a like returned word suggestions).
-      // Commands keep working (a /help from a new user still answers),
-      // and deep links still open the word first (wordLinkPlan runs
-      // before this gate in planFor.text). An existing user without a
-      // stored name is already awaitingName, so this branch only ever
-      // fires once, on the very first message.
-      if (!record) {
+      // Brand-new user (no record at all, or a record holding only
+      // the welcome-voice flag — see isWelcomeVoiceOnlyRecord above)
+      // sending any non-command text — a word, a like/sticker,
+      // anything: ask for the name FIRST, before any dictionary
+      // answer. Messenger has no side menu that forces /start, so
+      // without this a new user who types a word or sends a like gets
+      // dictionary results (word suggestions) without ever being
+      // asked for their name — the flow the user flagged on
+      // 2026-11-23 (new-device test: a like returned word
+      // suggestions). Commands keep working (a /help from a new user
+      // still answers), and deep links still open the word first
+      // (wordLinkPlan runs before this gate in planFor.text). An
+      // existing user without a stored name is already awaitingName,
+      // so this branch only ever fires once, on the very first
+      // message.
+      if (!record || isWelcomeVoiceOnlyRecord) {
         if (!text.startsWith("/")) {
-          await saveUser(env, `msgr:${senderId}`, { awaitingName: true });
+          // Preserve the welcome-voice flag: the voice already fired
+          // once, and the record must keep saying so.
+          await saveUser(env, `msgr:${senderId}`, { ...(record ?? {}), awaitingName: true });
           return { texts: [{ text: FIRST_TIME_TEXT }], voiceUrl: null };
         }
         return null;
@@ -670,6 +688,23 @@ export default {
         return { texts: [{ text: "اكتب الكلمة مباشرة للبحث أو استخدم /start للبدء." }], voiceUrl: null };
       }
       if (!text || text.startsWith("/")) return null; // commands keep working
+      // A question/intent typed while waiting for the name is NEVER a
+      // name: answer it (the same faqIntentPlan as the normal path,
+      // passed in by planFor.text — messengerParity only exists in
+      // its scope) with the name prompt still attached, and stay
+      // awaitingName — the gate is not cleared and nothing is
+      // registered. A null plan (the intent had nothing to enter, or
+      // no resolver was passed) re-asks for the name rather than
+      // registering the question text as a name.
+      const faq = matchFaq(text);
+      if (faq) {
+        const faqPlan = typeof resolveFaqPlan === "function" ? await resolveFaqPlan(senderId, faq) : null;
+        if (faqPlan) {
+          const texts = [...(Array.isArray(faqPlan.texts) ? faqPlan.texts : []), { text: FIRST_TIME_TEXT }];
+          return { ...faqPlan, texts };
+        }
+        return { texts: [{ text: FIRST_TIME_TEXT }], voiceUrl: null };
+      }
       if (!isValidFullName(text)) {
         return { texts: [{ text: NAME_RETRY_TEXT }], voiceUrl: null };
       }
@@ -880,16 +915,6 @@ export default {
     // the user's voice prefs on `user:msgr:<PSID>` are honored here:
     // voiceOff suppresses the voice entirely, voiceRepeats 1 sends the
     // file once (/voiceonce) instead of the default 3× (/voicethree).
-    // Word share link (Telegram parity): every word card carries a
-    // one-tap link that opens this exact word for anyone who taps it
-    // (m.me ?ref=word_<id>). The Botcake flow delivers the ref as text
-    // or payload, and planFor opens the card (messengerWordLinkPlan
-    // below) — the same deep link Telegram's share button builds.
-    const MESSENGER_SHARE_BASE = "https://m.me/Copticdictionary?ref=word_";
-    function wordShareLine(record) {
-      if (record?.id == null) return "";
-      return `\n\n🔗 شارك الكلمة: ${MESSENGER_SHARE_BASE}${record.id}`;
-    }
     async function messengerCardPlan(env, record, searchedWord, partIndex = -1, senderId = null) {
       if (!record) return { texts: [], voiceUrl: null, voiceRepeats: 3 };
       let voiceOff = false;
@@ -900,7 +925,7 @@ export default {
         voiceRepeats = prefs?.voiceRepeats === 1 ? 1 : 3;
       }
       return {
-        texts: [{ text: plainTextCard(formatRecord(record, partIndex, searchedWord)) + wordShareLine(record) }],
+        texts: [{ text: plainTextCard(formatRecord(record, partIndex, searchedWord)) }],
         voiceUrl: !voiceOff && record.id != null ? await resolveMessengerVoice(env, record) : null,
         voiceRepeats,
         // Word card: the transport love-reacts the user's message (❤️).
@@ -963,8 +988,8 @@ export default {
       return plan;
     }
     // Deep link (Telegram parity): "word_<id>" / "word_<id>_<en|fr|de>"
-    // opens that record's card directly — the same card (share line,
-    // voice, «معنى آخر» pagination) as a search + pick. The language
+    // opens that record's card directly — the same card (voice,
+    // «معنى آخر» pagination) as a search + pick. The language
     // suffix renders the card as if searched in that language
     // (Telegram: the first translation in that language is the
     // synthetic search key); no translation means the Arabic card. An
@@ -1405,6 +1430,164 @@ export default {
           /* logging/forwarding never breaks the user's reply */
         }
       }
+      // FAQ direct entry (user order 4 Dec 2026, refined the same
+      // day): the student asks about a thing, the bot takes them
+      // DIRECTLY into it — never a pointer ("اكتب الأمر ...").
+      // Shared by planFor.text (the normal path) and
+      // messengerNameGate (a question typed while awaitingName is
+      // answered, not registered as a name — planFor.text passes this
+      // function in as the gate's resolver, since messengerParity
+      // only exists in this scope). Returns a plan, or null when the
+      // intent has nothing to enter — the caller then falls through
+      // (normal path: the dictionary search; name gate: re-ask for
+      // the name).
+      //
+      // SLASH RULE (user order 4 Dec 2026): bare "start" / "links" /
+      // "getcode" / "learnhere" / "copticname" never match — they are
+      // dictionary words (see src/faq.js). There is no keyboard intent
+      // in src/faq.js at all (Telegram-only — Messenger has no Coptic
+      // keyboard button/command), so a keyboard question falls through
+      // to the search below. A one-word translate request, a
+      // «معنى كلمة X» request, and a «نطق كلمة X» request naming a
+      // specific word are the DICTIONARY: search that word,
+      // never an FAQ reply.
+      async function faqIntentPlan(senderId, faq) {
+        if (!faq) return null;
+        if (faq.intent === "translateOneWord" || faq.intent === "meaningWord" || faq.intent === "pronounceWord") {
+          if (senderId != null) await recordMessengerSearch(env, senderId, faq.word);
+          return messengerSearchPlan(env, faq.word, senderId);
+        }
+        if (faq.intent === "translatePhrase" || faq.intent === "codeError" || faq.intent === "pronounceAny") {
+          // Already a direct answer: translatePhrase ("الخاصية دي
+          // غير متاحة"), codeError (the user's exact words +
+          // his Facebook page link, Messenger only) and
+          // pronounceAny («نعم، قم بكتابة أي كلمة للبحث»).
+          return { texts: [{ text: faq.answer }], voiceUrl: null, faqReply: true };
+        }
+        // DIRECT ENTRY: enter the flow, reusing the parity flow
+        // code — never a pointer. The plan rides the Worker's
+        // direct send (faqReply) in the /botcake handler below
+        // (the flow drops server-prepared text). A null plan falls
+        // through to the dictionary search below.
+        if (faq.intent === "certificate") {
+          // The cert level picker itself (1 = المستوى الأول، 2 =
+          // المستوى الثاني); the bare 1/2 reply then enters that
+          // level's existing cert flow (ask for the code).
+          const plan = await messengerParity.handleText(senderId, "/cert");
+          if (plan) return { ...plan, faqReply: true };
+        } else if (faq.intent === "learning" || faq.intent === "oralQuiz" || faq.intent === "electronicExam") {
+          // The level choice itself; the bare 1/2 reply opens
+          // that level's lessons (existing level-menu behavior).
+          // oralQuiz / electronicExam enter the SAME learning part
+          // — distinct intents only so each can be tested on its
+          // own (user order 4 Dec 2026).
+          const plan = await messengerParity.handleText(senderId, "/learn");
+          if (plan) return { ...plan, faqReply: true };
+        } else if (faq.intent === "getcode") {
+          // The get-code flow at the phone step (registry hit
+          // greets with the code at once, exactly as /getcode).
+          const plan = await messengerParity.handleText(senderId, "/getcode");
+          if (plan) {
+            // getCodePhotoReply has its own direct-send block
+            // (text + example photo); tagging it faqReply too
+            // would send the text twice.
+            if (plan.getCodePhotoReply) return plan;
+            return { ...plan, faqReply: true };
+          }
+        } else if (faq.intent === "botinfo") {
+          // The MAIN MENU itself (user order 4 Dec 2026): the
+          // numbered القائمة الرئيسية (/menu's mainMenuPlan,
+          // with its menuList so a bare 1–8 reply picks an item)
+          // — not a text describing the bot's capabilities.
+          const plan = await messengerParity.handleText(senderId, "/menu");
+          if (plan) return { ...plan, faqReply: true };
+        } else if (faq.intent === "download") {
+          // The /links content itself: the 12-link list ONLY
+          // (links for EVERY system: Android, iOS, Windows, Mac
+          // M1, Mac Intel, Linux, website, all three bots, plus
+          // the iPhone install video and the Coptic2 bot) — no
+          // announcement text, no poster, no closing line.
+          // linksPlan rides its own direct-send block
+          // (linksReply), so no faqReply tag here: tagging it
+          // would send the list twice.
+          const plan = await messengerParity.handleText(senderId, "/links");
+          if (plan) return plan;
+        } else if (faq.intent === "donate") {
+          // The /donate text itself (two lines — one Messenger
+          // bubble, short enough for the envelope, but it keeps its
+          // own direct-send block anyway: never regress to the
+          // envelope).
+          // donatePlan rides its own direct-send block
+          // (donateReply), so no faqReply tag here: tagging it
+          // would send the text twice.
+          const plan = await messengerParity.handleText(senderId, "/donate");
+          if (plan) return plan;
+        } else if (faq.intent === "name") {
+          if (faq.name) {
+            // The name in Coptic, directly.
+            const reply = copticNameReply(faq.name);
+            if (reply) return { texts: [{ text: reply }], voiceUrl: null, copticNameReply: true, faqReply: true };
+          } else {
+            // No name in the message ("عايز اسمي"): the user's
+            // registered name, if known.
+            let registered = "";
+            try {
+              const record = senderId != null ? await getUser(env, `msgr:${senderId}`) : null;
+              registered = String(record?.name ?? "").trim();
+            } catch { /* fall through to the ask flow */ }
+            if (registered) {
+              const reply = copticNameReply(registered);
+              if (reply) return { texts: [{ text: reply }], voiceUrl: null, copticNameReply: true, faqReply: true };
+            }
+          }
+          // No name to convert: ask for it directly (the existing
+          // copticNameAwaiting flow) — a prompt, never a pointer.
+          const plan = await messengerParity.handleText(senderId, "/copticname");
+          if (plan) return { ...plan, faqReply: true };
+        }
+        return null;
+      }
+      // Welcome how-to voice (10 Dec 2026, user order) + how-to video
+      // (11 Dec 2026, phase 2): a brand-new user's VERY FIRST message
+      // gets the 42s Egyptian-Arabic how-to voice note FIRST, then the
+      // approved how-to video, then the name prompt / welcome / any
+      // other reply — voice → video → name prompt — and only once. The
+      // trigger is NO user record at all: a pre-existing record (even
+      // without a name, even with zero searches) never gets either.
+      // The flag welcomeVoiceSent is persisted
+      // on the user record (alongside the name-gate state) AFTER the
+      // turn's plan is computed — so the name gate still sees the true
+      // pre-state (no record) and asks for the name as today — merged
+      // into whatever record the turn created, or created alone when
+      // the turn created none (e.g. /help writes no record and no
+      // history, so without the flag the next message would re-trigger
+      // it). The flag is written at decision time, like the name
+      // gate's awaitingName: a failed voice send still marks it sent
+      // (a double 42s voice is worse than a rare missed one). A silent
+      // turn (null plan, e.g. a pasted link) still gets a voice-only
+      // plan. The caller sends them: awaited and first in the /botcake
+      // handler below, first in the webhook transport
+      // (handleMessengerMessaging). The envelope never carries either
+      // (planToBotcakeEnvelope maps only voiceUrl and plan.attachments).
+      async function withWelcomeVoice(senderId, run) {
+        if (senderId == null || !env?.USERS) return run();
+        let preRecord = null;
+        try {
+          preRecord = await getUser(env, `msgr:${senderId}`);
+        } catch {
+          preRecord = null;
+        }
+        const plan = await run();
+        if (preRecord) return plan;
+        try {
+          const current = await getUser(env, `msgr:${senderId}`);
+          await saveUser(env, `msgr:${senderId}`, { ...(current ?? {}), welcomeVoiceSent: true });
+        } catch {
+          /* flag loss degrades to a possible repeat, never a crash */
+        }
+        if (!plan) return { texts: [], voiceUrl: null, welcomeVoiceUrl: WELCOME_VOICE_URL, welcomeVideoUrl: HOWTO_VIDEO_URL };
+        return { ...plan, welcomeVoiceUrl: WELCOME_VOICE_URL, welcomeVideoUrl: HOWTO_VIDEO_URL };
+      }
       const planFor = {
         // Parity first: flows (cert/get-code/exam), menus, commands.
         // A bare number is routed by recency — whichever list (parity
@@ -1413,7 +1596,13 @@ export default {
         // menu, and vice versa. While a parity flow is active (a cert
         // code, a get-code step, an exam code, a broadcast/confirm
         // pending), the number belongs to the flow, not to any list.
-        text: async (query, senderId, attachments) => {
+        // The welcome voice rides on text AND pick (a brand-new user's
+        // first message can be a deep-link postback tap too): the
+        // wrapper tags the plan and persists the flag; the handlers
+        // below send it first. Audio/image first messages (a voice note
+        // or photo with no text) are out of scope — the user order is
+        // command or plain text.
+        text: (query, senderId, attachments) => withWelcomeVoice(senderId, async () => {
           // Live monitor hook first: every inbound text (and every
           // captioned attachment — the caption is the text) from a
           // non-admin is logged, and forwarded while /livemon is ON.
@@ -1435,9 +1624,9 @@ export default {
             const imgPlan = await messengerParity.handleImage(senderId, attachments.find((a) => a?.type === "image" && !a?.payload?.sticker_id));
             if (imgPlan) return imgPlan;
           }
-          // Deep link (Telegram parity): a tapped share link opens the
+          // Deep link: an old m.me ?ref=word_<id> link still opens the
           // word directly — before the name gate, so a first-time user
-          // who taps a shared link gets the word (Telegram's /start
+          // who taps an old shared link gets the word (Telegram's /start
           // word_<id> likewise answers before the name prompt).
           const wordLinkPlan = await messengerWordLinkPlan(env, query, senderId);
           if (wordLinkPlan) return wordLinkPlan;
@@ -1446,7 +1635,7 @@ export default {
           // answered here, null means normal routing (commands, flows,
           // dictionary search) proceeds untouched.
           if (senderId != null) {
-            const namePlan = await messengerNameGate(env, senderId, query, ctx);
+            const namePlan = await messengerNameGate(env, senderId, query, ctx, faqIntentPlan);
             if (namePlan) return namePlan;
           }
           // Meaning pagination ("معنى آخر", typed): steps to the next
@@ -1496,101 +1685,12 @@ export default {
           // Runs AFTER parity — commands, open flows (cert/get-code/
           // exam/coptic-name/quiz), menus and taps are claimed there
           // and must never be FAQ-matched — and BEFORE the dictionary
-          // search; the first-time name gate already ran above. The
-          // There is no keyboard intent in src/faq.js at all
-          // (Telegram-only — Messenger has no Coptic keyboard
-          // button/command), so a keyboard question falls through
-          // to the search below. A one-word translate request, and a
-          // «معنى كلمة X» request, are the DICTIONARY: search that
-          // word, never an FAQ reply. No match falls through to the
-          // search below, unchanged.
-          //
-          // SLASH RULE (user order 4 Dec 2026): bare "start" /
-          // "links" / "getcode" / "learnhere" / "copticname" never
-          // match — they are dictionary words (see src/faq.js).
+          // search; the first-time name gate already ran above. A null
+          // plan falls through to the search below, unchanged.
           const faq = matchFaq(query);
           if (faq) {
-            if (faq.intent === "translateOneWord" || faq.intent === "meaningWord") {
-              if (senderId != null) await recordMessengerSearch(env, senderId, faq.word);
-              return messengerSearchPlan(env, faq.word, senderId);
-            }
-            if (faq.intent === "translatePhrase" || faq.intent === "codeError") {
-              // Already a direct answer: translatePhrase ("الخاصية دي
-              // غير متاحة") and codeError (the user's exact words +
-              // his Facebook page link, Messenger only).
-              return { texts: [{ text: faq.answer }], voiceUrl: null, faqReply: true };
-            }
-            // DIRECT ENTRY: enter the flow, reusing the parity flow
-            // code — never a pointer. The plan rides the Worker's
-            // direct send (faqReply) in the /botcake handler below
-            // (the flow drops server-prepared text). A null plan falls
-            // through to the dictionary search below.
-            if (faq.intent === "certificate") {
-              // The cert level picker itself (1 = المستوى الأول، 2 =
-              // المستوى الثاني); the bare 1/2 reply then enters that
-              // level's existing cert flow (ask for the code).
-              const plan = await messengerParity.handleText(senderId, "/cert");
-              if (plan) return { ...plan, faqReply: true };
-            } else if (faq.intent === "learning" || faq.intent === "oralQuiz" || faq.intent === "electronicExam") {
-              // The level choice itself; the bare 1/2 reply opens
-              // that level's lessons (existing level-menu behavior).
-              // oralQuiz / electronicExam enter the SAME learning part
-              // — distinct intents only so each can be tested on its
-              // own (user order 4 Dec 2026).
-              const plan = await messengerParity.handleText(senderId, "/learn");
-              if (plan) return { ...plan, faqReply: true };
-            } else if (faq.intent === "getcode") {
-              // The get-code flow at the phone step (registry hit
-              // greets with the code at once, exactly as /getcode).
-              const plan = await messengerParity.handleText(senderId, "/getcode");
-              if (plan) {
-                // getCodePhotoReply has its own direct-send block
-                // (text + example photo); tagging it faqReply too
-                // would send the text twice.
-                if (plan.getCodePhotoReply) return plan;
-                return { ...plan, faqReply: true };
-              }
-            } else if (faq.intent === "botinfo") {
-              // The MAIN MENU itself (user order 4 Dec 2026): the
-              // numbered القائمة الرئيسية (/learnhere's mainMenuPlan,
-              // with its menuList so a bare 1–8 reply picks an item)
-              // — not a text describing the bot's capabilities.
-              const plan = await messengerParity.handleText(senderId, "/learnhere");
-              if (plan) return { ...plan, faqReply: true };
-            } else if (faq.intent === "download") {
-              // The /links content itself: the 12-link list ONLY
-              // (links for EVERY system: Android, iOS, Windows, Mac
-              // M1, Mac Intel, Linux, website, all three bots, plus
-              // the iPhone install video and the Coptic2 bot) — no
-              // announcement text, no poster, no closing line.
-              // linksPlan rides its own direct-send block
-              // (linksReply), so no faqReply tag here: tagging it
-              // would send the list twice.
-              const plan = await messengerParity.handleText(senderId, "/links");
-              if (plan) return plan;
-            } else if (faq.intent === "name") {
-              if (faq.name) {
-                // The name in Coptic, directly.
-                const reply = copticNameReply(faq.name);
-                if (reply) return { texts: [{ text: reply }], voiceUrl: null, copticNameReply: true, faqReply: true };
-              } else {
-                // No name in the message ("عايز اسمي"): the user's
-                // registered name, if known.
-                let registered = "";
-                try {
-                  const record = senderId != null ? await getUser(env, `msgr:${senderId}`) : null;
-                  registered = String(record?.name ?? "").trim();
-                } catch { /* fall through to the ask flow */ }
-                if (registered) {
-                  const reply = copticNameReply(registered);
-                  if (reply) return { texts: [{ text: reply }], voiceUrl: null, copticNameReply: true, faqReply: true };
-                }
-              }
-              // No name to convert: ask for it directly (the existing
-              // copticNameAwaiting flow) — a prompt, never a pointer.
-              const plan = await messengerParity.handleText(senderId, "/copticname");
-              if (plan) return { ...plan, faqReply: true };
-            }
+            const faqPlan = await faqIntentPlan(senderId, faq);
+            if (faqPlan) return faqPlan;
           }
           // Emoji-only replies (user order 4 Dec 2026, Messenger
           // only): a message of only emoji(s) gets the Coptic word
@@ -1650,8 +1750,8 @@ export default {
           // commands and never breaks the reply).
           if (senderId != null) await recordMessengerSearch(env, senderId, query);
           return messengerSearchPlan(env, query, senderId);
-        },
-        pick: async (payload, senderId) => {
+        }),
+        pick: (payload, senderId) => withWelcomeVoice(senderId, async () => {
           // Deep link via payload: an m.me ?ref=word_<id> tap arrives
           // as a postback payload (Botcake or the webhook) — open the
           // word card directly.
@@ -1669,7 +1769,7 @@ export default {
           if (payload === MESSENGER_LIST_NAV_PREV) return messengerListPagePlan(env, senderId, -1);
           const index = Number(payload);
           return messengerPickPlan(env, index, senderId);
-        },
+        }),
         // A voice message (audio attachment, no text): the /record flow
         // owns it when an admin session is open; anything else stays
         // silent (non-admin voices and stray voices are ignored).
@@ -1871,6 +1971,43 @@ export default {
           action: "error",
         });
       }
+      // Welcome how-to voice (10 Dec 2026, user order) + how-to video
+      // (11 Dec 2026, phase 2): a brand-new user's very first message
+      // gets the 42s voice note FIRST, then the approved how-to video,
+      // then the name prompt / welcome / any other reply — voice →
+      // video → name prompt — and only once. planFor.text/pick tags
+      // the plan with welcomeVoiceUrl + welcomeVideoUrl and persists
+      // welcomeVoiceSent on the user record (see withWelcomeVoice in
+      // getPlanFor). Sent AWAITED here, before every direct-send block
+      // below, so they land first — the same awaited precedent as the
+      // lesson video / certificate photo sends (a few seconds for the
+      // R2 fetch + Meta upload; the Botcake call tolerates it, as it
+      // tolerates the 17–30 s video). The envelope never carries
+      // either (planToBotcakeEnvelope maps only voiceUrl and
+      // plan.attachments), so the flow cannot resend or echo them. A
+      // failed send never blocks the reply, and the flag already
+      // prevents a retry.
+      if (plan?.welcomeVoiceUrl) {
+        try {
+          const sent = await sendWordVoice(env, input.psid, plan.welcomeVoiceUrl, globalThis.fetch, 1);
+          if (!sent?.ok) console.error("Botcake welcome voice send failed", sent?.error ?? "unknown");
+        } catch (error) {
+          console.error("Botcake welcome voice send failed", error instanceof Error ? error.message : "unknown");
+        }
+      }
+      // How-to video, right after the voice: the lesson-video send
+      // path (a video attachment by public URL — Meta fetches it, the
+      // Worker never downloads it). A failure is logged and the turn
+      // continues: the name prompt below still goes out, so a new
+      // user is never stranded with no next step.
+      if (plan?.welcomeVideoUrl) {
+        try {
+          const sent = await sendMessengerMessage(env, input.psid, messengerAttachmentMessage("video", plan.welcomeVideoUrl), globalThis.fetch);
+          if (!sent?.ok) console.error("Botcake welcome video send failed", sent?.error ?? "unknown");
+        } catch (error) {
+          console.error("Botcake welcome video send failed", error instanceof Error ? error.message : "unknown");
+        }
+      }
       // Oral tap (29 Nov 2026, user order: the paper photo FIRST,
       // then the quiz voice): plan.task (the quiz voice) executes
       // first in this handler, while the photo rides the envelope and
@@ -1916,7 +2053,7 @@ export default {
       // exist (saved by this run) and Botcake sends as normal, so this
       // direct send only ever fires once per user. Awaited (like the
       // video/cert sends) so it lands before the envelope returns.
-      if (isFirstEver && envelope.text && !plan?.shareReply && !plan?.getCodePhotoReply) {
+      if (isFirstEver && envelope.text && !plan?.shareReply && !plan?.donateReply && !plan?.getCodePhotoReply) {
         try {
           let quickReplies = [];
           try {
@@ -2000,8 +2137,11 @@ export default {
       // face (4 Dec 2026): the emoji-reply text form (option 1 text
       // fallback / option 2 mirror) is plain Worker text too — the
       // emojiReply plan rides the direct send too. A mapped emoji's
-      // word card already rides it via wordCard.
-      // Sending the text directly too makes all eleven complete. On success the envelope text is cleared so the flow
+      // word card already rides it via wordCard. Same bug, twelfth
+      // face (10 Dec 2026): the /donate text is plain Worker text
+      // too — it rides its OWN direct-send block below (donateReply),
+      // sending the text whole instead of the envelope chunks.
+      // Sending the text directly too makes all twelve complete. On success the envelope text is cleared so the flow
       // sends nothing (no double); a chunk that fails to send stays in
       // the envelope so the flow tries it as a fallback. Skipped for
       // first-ever users (the direct send above already delivered their
@@ -2258,6 +2398,88 @@ export default {
           }
         } catch (error) {
           console.error("Botcake share send failed", error instanceof Error ? error.message : "unknown");
+        }
+      }
+      // /donate (10 Dec 2026, short reply): the donate text is two
+      // lines — it fits Messenger's 2000-char cap in ONE message, and
+      // would fit the envelope too, but donateReply is deliberately
+      // NOT in the generic direct-send block's condition above (that
+      // block sends envelope chunks only). Send each plan text WHOLE,
+      // directly (awaited),
+      // like /share, and clear the envelope so the flow sends nothing
+      // (no double, no stale echo on the next run). A failed send
+      // leaves the text fields so the flow tries them (split,
+      // degraded). The five fixed nav buttons ride on the LAST
+      // message. In the awaitingName gate the plan carries a second
+      // text (the name prompt) — it goes out whole right after the
+      // donate text, same block.
+      if (plan?.donateReply) {
+        try {
+          const donateTexts = (Array.isArray(plan?.texts) ? plan.texts : []).map((t) => t?.text).filter(Boolean);
+          let quickReplies = [];
+          try {
+            const parsed = envelope.quick_replies ? JSON.parse(envelope.quick_replies) : [];
+            if (Array.isArray(parsed)) quickReplies = parsed;
+          } catch {
+            /* no quick replies in the envelope */
+          }
+          if (!quickReplies.length) {
+            quickReplies = ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"].map((title) => ({
+              title,
+              payload: title,
+            }));
+          }
+          const quickRepliesPayload = quickReplies.map((q) => ({
+            content_type: "text",
+            title: String(q.title ?? "").slice(0, 20),
+            payload: String(q.payload ?? ""),
+          }));
+          let sentCount = 0;
+          for (let i = 0; i < donateTexts.length; i++) {
+            const msg = { text: donateTexts[i] };
+            if (i === donateTexts.length - 1 && quickRepliesPayload.length) {
+              msg.quick_replies = quickRepliesPayload;
+            }
+            const sent = await sendMessengerMessage(env, input.psid, msg, globalThis.fetch);
+            if (!sent.ok) {
+              console.error("Botcake donate text send failed", sent.error ?? "unknown");
+              break;
+            }
+            sentCount++;
+          }
+          if (sentCount === donateTexts.length && donateTexts.length > 0) {
+            envelope.text = "";
+            envelope.text2 = "";
+            envelope.text3 = "";
+            envelope.has_text = "no";
+            envelope.has_text2 = "no";
+            envelope.has_text3 = "no";
+            envelope.quick_replies = "";
+            // /donate usage tracking (10 Dec 2026, user-approved): ONE
+            // hit per donate reply, AFTER the reply is sent — the FAQ
+            // phrases («أنا عايز أتبرع» / «أنا عايزة أتبرع») ride this
+            // same block via handleText("/donate"), so both are counted
+            // here and nowhere else. The reply is already delivered
+            // above, so this cannot delay it; logDonateHit never throws
+            // (fail open, same registry client as get-code), and this is
+            // wrapped too, so a logging failure has no user-visible
+            // effect and no retry.
+            try {
+              const record = await getUser(env, `msgr:${input.psid}`).catch(() => null);
+              const parity = record?.parity ?? {};
+              await logDonateHit({
+                code: parity.getcodeScreenshotCode ?? "",
+                name: parity.getcodeScreenshotName ?? record?.name ?? "",
+                ts: Date.now(),
+              }, {
+                baseUrl: GETCODE_REGISTRY_BASE_URL,
+                secret: env.GETCODE_REGISTRY_SECRET ?? null,
+                fetchImpl: registryFetchImplFor(env),
+              });
+            } catch { /* logging must never break the reply */ }
+          }
+        } catch (error) {
+          console.error("Botcake donate send failed", error instanceof Error ? error.message : "unknown");
         }
       }
       // Plain text replies (8 Dec 2026, live bug: a "لا توجد نتائج" line

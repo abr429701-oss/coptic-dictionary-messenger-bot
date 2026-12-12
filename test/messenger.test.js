@@ -19,6 +19,8 @@ import {
   handleMessengerMessaging,
   MESSENGER_PICK_PREFIX,
   MESSENGER_SEND_URL,
+  WELCOME_VOICE_URL,
+  HOWTO_VIDEO_URL,
 } from "../src/messenger.js";
 import { prebuiltAudioUrl, messengerVoiceUrl, messengerVoiceUrlWithOverlay, recordedAudioUrl } from "../src/neural-voice.js";
 import { oggCrc, parseOggPages } from "../src/ogg-repeat.js";
@@ -290,8 +292,11 @@ function stubMessengerApi(calls) {
   globalThis.fetch = async (url, options = {}) => {
     const urlStr = String(url);
     // The voice file fetch: the worker downloads the single-word OGG to
-    // repeat it into one file — answer with the fixture OGG.
-    if (urlStr.startsWith(AUDIO_BASE)) {
+    // repeat it into one file — answer with the fixture OGG. The
+    // welcome-voice fetch is answered the same way (the live R2 file is
+    // a real Ogg, and with repeats=1 the worker uploads it untouched),
+    // so a brand-new user's first turn exercises the real upload path.
+    if (urlStr.startsWith(AUDIO_BASE) || urlStr === WELCOME_VOICE_URL) {
       return new Response(VOICE_FIXTURE, { status: 200, headers: { "content-type": "audio/ogg" } });
     }
     const body = options?.body;
@@ -1258,14 +1263,21 @@ test("sendMessengerPhotoBytes posts multipart with recipient, message and fileda
 test("wiring: /learn returns the levels menu with quick replies (parity wired)", async () => {
   const kv = fakeKv();
   const calls = await sendMessengerText("/learn", { envOverride: { ...env, USERS: kv } });
-  assert.ok(calls.length >= 2, "typing_on + one text should be sent");
+  // A brand-new user's first turn: typing_on, then the welcome voice
+  // (10 Dec 2026 — the voice goes FIRST), then the how-to video
+  // (11 Dec 2026 — voice → video → reply), then the menu text.
+  assert.ok(calls.length >= 4, "typing_on + welcome voice + video + one text should be sent");
   assert.equal(calls[0].payload.sender_action, "typing_on");
-  const body = calls[1].payload.message.text;
+  assert.ok(calls[1].form instanceof FormData, "the welcome voice is one multipart audio upload, before the text");
+  assert.equal(JSON.parse(calls[1].form.get("message")).attachment.type, "audio");
+  assert.equal(calls[2].payload.message.attachment.type, "video", "the how-to video follows the voice, before the text");
+  assert.equal(calls[2].payload.message.attachment.payload.url, HOWTO_VIDEO_URL);
+  const body = calls[3].payload.message.text;
   assert.match(body, /🎓 التعلم — اختر المستوى:/u);
   assert.doesNotMatch(body, /\*/u, "no asterisks anywhere in a Messenger menu");
   assert.match(body, /1\. .*\(17 درسًا\)/u, "level 1 lists 17 lessons");
   assert.match(body, /2\. .*\(10 درسًا\)/u, "level 2 lists 10 lessons");
-  assert.ok(Array.isArray(calls[1].payload.message.quick_replies), "quick replies on the last text");
+  assert.ok(Array.isArray(calls[3].payload.message.quick_replies), "quick replies on the last text");
 });
 
 test("wiring: non-admin /admin stays silent (fail-closed, no admin PSID configured)", async () => {
@@ -1338,11 +1350,17 @@ const NAME_RETRY_TEXT = "الرجاء إدخال اسمك صحيحاً بالح�
 test("wiring: first /start asks for the name; invalid names retry; a valid name registers and lifts the gate", async () => {
   const kv = fakeKv();
   const kvEnv = { ...env, USERS: kv };
-  // New user: /start asks for the name, nothing else.
+  // New user: /start asks for the name, nothing else — after the
+  // welcome voice and the how-to video (10 Dec 2026: the voice goes
+  // FIRST, then the video, then the prompt).
   let calls = await sendMessengerText("/start", { envOverride: kvEnv });
-  assert.equal(calls.length, 2, "typing_on + the first-time prompt");
+  assert.equal(calls.length, 4, "typing_on + welcome voice + video + the first-time prompt");
   assert.equal(calls[0].payload.sender_action, "typing_on");
-  assert.equal(calls[1].payload.message.text, FIRST_TIME_TEXT);
+  assert.ok(calls[1].form instanceof FormData, "the welcome voice is one multipart audio upload, before the prompt");
+  assert.equal(JSON.parse(calls[1].form.get("message")).attachment.type, "audio");
+  assert.equal(calls[2].payload.message.attachment.type, "video", "the how-to video follows the voice, before the prompt");
+  assert.equal(calls[2].payload.message.attachment.payload.url, HOWTO_VIDEO_URL);
+  assert.equal(calls[3].payload.message.text, FIRST_TIME_TEXT);
   // A word while waiting is a name attempt, not a search: digits fail
   // validation, so the retry text comes back and no card/list is sent.
   calls = await sendMessengerText("123", { envOverride: kvEnv });
@@ -1363,6 +1381,7 @@ test("wiring: first /start asks for the name; invalid names retry; a valid name 
   assert.equal(stored?.name, "أحمد محمد علي");
   assert.equal(stored?.awaitingName, undefined);
   assert.equal(typeof stored?.registeredAt, "string");
+  assert.equal(stored?.welcomeVoiceSent, true, "the welcome voice fired once, on the first turn, and the flag survived registration");
   // The gate is lifted: a search works, and /start shows the welcome.
   calls = await sendMessengerText("نور", { envOverride: kvEnv });
   assert.match(calls.map((c) => c.payload.message?.text ?? "").join("\n"), /أرسل رقمًا للاختيار/u);
@@ -1374,12 +1393,17 @@ test("wiring: first /start asks for the name; invalid names retry; a valid name 
 test("wiring: a brand-new user sending a word or a like gets the name prompt first, never a dictionary answer", async () => {
   const kv = fakeKv();
   const kvEnv = { ...env, USERS: kv };
-  // A first word from a brand-new user: the name prompt, no search
-  // results, no suggestions list.
+  // A first word from a brand-new user: the welcome voice first, then
+  // the how-to video, then the name prompt — no search results, no
+  // suggestions list.
   let calls = await sendMessengerText("نور", { envOverride: kvEnv });
-  assert.equal(calls.length, 2, "typing_on + the first-time prompt");
-  assert.equal(calls[1].payload.message.text, FIRST_TIME_TEXT);
-  assert.doesNotMatch(calls.map((c) => c.payload.message?.text ?? "").join("\n"), /أرسل رقمًا للاختيار|المعنى/u);
+  assert.equal(calls.length, 4, "typing_on + welcome voice + video + the first-time prompt");
+  assert.equal(calls[0].payload.sender_action, "typing_on");
+  assert.ok(calls[1].form instanceof FormData, "the welcome voice is one multipart audio upload, before the prompt");
+  assert.equal(calls[2].payload.message.attachment.type, "video", "the how-to video follows the voice, before the prompt");
+  assert.equal(calls[2].payload.message.attachment.payload.url, HOWTO_VIDEO_URL);
+  assert.equal(calls[3].payload.message.text, FIRST_TIME_TEXT);
+  assert.doesNotMatch(calls.map((c) => c.payload?.message?.text ?? "").join("\n"), /أرسل رقمًا للاختيار|المعنى/u);
   // The gate is set: the word is now a name attempt, so an invalid
   // name retries instead of searching.
   calls = await sendMessengerText("123", { envOverride: kvEnv });
@@ -1395,20 +1419,34 @@ test("wiring: a brand-new user sending a like gets the name prompt, not word sug
   const kv = fakeKv();
   const kvEnv = { ...env, USERS: kv };
   const calls = await sendMessengerText("👍", { envOverride: kvEnv });
-  assert.equal(calls.length, 2, "typing_on + the first-time prompt");
-  assert.equal(calls[1].payload.message.text, FIRST_TIME_TEXT);
-  assert.doesNotMatch(calls.map((c) => c.payload.message?.text ?? "").join("\n"), /أرسل رقمًا للاختيار|المعنى/u);
+  // The welcome voice first, then the how-to video, then the name prompt — not word suggestions.
+  assert.equal(calls.length, 4, "typing_on + welcome voice + video + the first-time prompt");
+  assert.equal(calls[0].payload.sender_action, "typing_on");
+  assert.ok(calls[1].form instanceof FormData, "the welcome voice is one multipart audio upload, before the prompt");
+  assert.equal(calls[2].payload.message.attachment.type, "video", "the how-to video follows the voice, before the prompt");
+  assert.equal(calls[2].payload.message.attachment.payload.url, HOWTO_VIDEO_URL);
+  assert.equal(calls[3].payload.message.text, FIRST_TIME_TEXT);
+  assert.doesNotMatch(calls.map((c) => c.payload?.message?.text ?? "").join("\n"), /أرسل رقمًا للاختيار|المعنى/u);
 });
 
 test("wiring: a brand-new user's command still works (not gated), but the next word is", async () => {
   const kv = fakeKv();
   const kvEnv = { ...env, USERS: kv };
-  // /help from a brand-new user answers (commands keep working).
+  // /help from a brand-new user answers (commands keep working) —
+  // after the welcome voice, which fires on this first message.
   let calls = await sendMessengerText("/help", { envOverride: kvEnv });
-  assert.match(calls.map((c) => c.payload.message?.text ?? "").join("\n"), /القاموس القبطي — المساعدة/u);
-  assert.doesNotMatch(calls.map((c) => c.payload.message?.text ?? "").join("\n"), /لأول مرة/u);
-  // The next plain word is gated: name prompt, not a search.
+  assert.equal(calls.length, 4, "typing_on + welcome voice + video + help text");
+  assert.equal(calls[0].payload.sender_action, "typing_on");
+  assert.ok(calls[1].form instanceof FormData, "the welcome voice is one multipart audio upload, before the help text");
+  assert.equal(calls[2].payload.message.attachment.type, "video", "the how-to video follows the voice, before the help text");
+  assert.equal(calls[2].payload.message.attachment.payload.url, HOWTO_VIDEO_URL);
+  assert.match(calls.map((c) => c.payload?.message?.text ?? "").join("\n"), /القاموس القبطي — المساعدة/u);
+  assert.doesNotMatch(calls.map((c) => c.payload?.message?.text ?? "").join("\n"), /لأول مرة/u);
+  // The next plain word is gated: name prompt, not a search — the
+  // record the voice flag created on the /help turn must NOT read as
+  // an existing user to the name gate. No voice a second time.
   calls = await sendMessengerText("نور", { envOverride: kvEnv });
+  assert.equal(calls.length, 2, "typing_on + the first-time prompt, no second voice");
   assert.equal(calls[1].payload.message.text, FIRST_TIME_TEXT);
 });
 

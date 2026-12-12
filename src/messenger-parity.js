@@ -530,10 +530,11 @@ export function parityWelcomeText() {
   return directLines([
     "📖 القاموس القبطي — ابعت أي كلمة بالقبطي أو العربي أو الإنجليزي أو الفرنسي أو الألماني، وأنا أجيب معناها ونطقها.",
     "",
-    "الأوامر:",
+    "اكتب الأمر باللغة الإنجليزية مع علامة / لاستدعاء طلبك:",
     "/learn — تعلم اللغة القبطية من بوت منفصل",
     "/learnhere — تعلم اللغة القبطية هنا",
     "/links — روابط القاموس",
+    "/donate — تبرع لدعم القاموس",
     "/share — مشاركة إعلان النسخة الثانية",
     "/copticname — اكتب اسمك بالحروف القبطية",
     "/cert — الحصول على الشهادة",
@@ -549,10 +550,11 @@ export function parityHelpText() {
     "البحث: اكتب أي كلمة مباشرة: قبطي / عربي / إنجليزي / فرنسي / ألماني.",
     "التعلم:",
     "/learn — تعلم اللغة القبطية من بوت منفصل",
+    "/learnhere — تعلم اللغة القبطية هنا",
     "/getcode — الحصول على الرقم الكودي",
     "/cert — الشهادة",
     "القائمة:",
-    "/learnhere — تعلم اللغة القبطية هنا",
+    "/menu — القائمة الرئيسية",
     "/links — روابط القاموس",
     "/share — مشاركة إعلان النسخة الثانية",
     "/copticname — اكتب اسمك بالحروف القبطية",
@@ -752,6 +754,25 @@ export function linksPlan() {
   };
 }
 
+// /donate — the donate reply, verbatim (user order 10 Dec 2026): ONE
+// short plain-text message, two lines only. PHASE 2 (10 Dec 2026):
+// the link now opens the standalone donations page, which shows all
+// payment options with copy buttons — the bot itself carries NO
+// payment details, no InstaPay link, no Ko-fi link, no bank details.
+// It rides its OWN direct-send block (donateReply) in the /botcake
+// handler, like /share — never the envelope chunks, never the faqReply
+// tag (that would send it twice).
+export const DONATE_TEXT = `يمكنك التبرع للقاموس القبطي الناطق عن طريق:
+https://copticdictionry.neocities.org/donate`;
+
+export function donatePlan() {
+  return {
+    donateReply: true,
+    texts: [{ text: DONATE_TEXT }],
+    voiceUrl: null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Certificate result -> plan (mirrors Telegram's handleCertCode, with the
 // same outcomes: ready photo, icon + "must do the final exam" /
@@ -942,7 +963,6 @@ export const ADMIN_NOT_APPLICABLE = {
   configexport: "تنزيل ملف إعدادات — ماسنجر لا يستقبل ملفات مولّدة من البوت",
   webhook: "معلومات ويبهوك تيليجرام — خاص بتيليجرام",
   // Support: payments and file export.
-  donate: "التبرعات غير مبنية أصلًا في البوت — لا يوجد مقابل في ماسنجر",
   donation: "التبرعات غير مبنية أصلًا في البوت — لا يوجد مقابل في ماسنجر",
   exportmydata: "تنزيل ملف بيانات المستخدم — ماسنجر لا يستقبل ملفات مولّدة من البوت",
   // Security: Telegram account security.
@@ -1064,8 +1084,11 @@ export function adminCategory(id) {
 // Implemented commands that Telegram lets EVERYONE run (not just the
 // admin): the cert/get-code entry points and the user-side support
 // commands. They are implemented here but NOT admin-gated.
+// /donate (10 Dec 2026): the donate text is implemented here
+// (donatePlan, switch case in handleText), so it runs for everyone —
+// it left ADMIN_NOT_APPLICABLE above when it was built.
 export const ADMIN_UNGATED_IMPL = new Set([
-  "cert1", "cert2", "getcode", "support", "feedback", "bug", "suggest",
+  "cert1", "cert2", "getcode", "support", "feedback", "bug", "suggest", "donate",
 ]);
 
 // Admin-gated commands: impl + na commands outside the "main" user
@@ -4203,11 +4226,17 @@ export function createMessengerParity(deps = {}) {
         case "help":
           return textPlan(parityHelpText());
         case "learnhere":
+          // Lessons, exactly like Telegram (user order 2026-12-10):
+          // /learnhere opens the learning levels, not the main menu.
+          await commit(senderId, state, { ...clearFlows });
+          return levelsPlan(senderId, state);
         case "menu":
           await commit(senderId, state, { ...clearFlows });
           return mainMenuPlan(senderId, state);
         case "links":
           return linksPlan();
+        case "donate":
+          return donatePlan();
         case "share":
           return sharePlan();
         case "copticname": {

@@ -6,8 +6,10 @@
 // DETECTS the intent; the caller (src/index.js) ENTERS the flow by
 // reusing the bot's existing flow code (cert picker, level list,
 // get-code phone step, main menu, /links content, Coptic name).
-// The only answer text that still lives here is translatePhrase
-// ("الخاصية دي غير متاحة") — already a direct answer, not a pointer.
+// The answer texts that still live here are translatePhrase
+// ("الخاصية دي غير متاحة"), codeError (the user's exact words + his
+// Facebook page link) and pronounceAny («نعم، قم بكتابة أي كلمة
+// للبحث») — already direct answers, not pointers.
 //
 // SLASH RULE (user order 4 Dec 2026): a command counts ONLY with its
 // leading "/". Bare "start" / "links" / "getcode" / "learnhere" /
@@ -87,12 +89,14 @@
 // The answer texts that live here: a phrase translation is unavailable
 // ("الخاصية دي غير متاحة") — already a direct answer, not a pointer —
 // and a code the exam rejects gets the user's exact words + his
-// Facebook page link (Messenger only, user order 4 Dec 2026). Every
-// other intent is entered by the caller, so no pointer text exists to
-// drift or reword.
+// Facebook page link (Messenger only, user order 4 Dec 2026), and a
+// pronounce-any-word ask gets «نعم، قم بكتابة أي كلمة للبحث» (the bot
+// cannot pronounce a word it was not given). Every other intent is
+// entered by the caller, so no pointer text exists to drift or reword.
 export const FAQ_ANSWERS = {
   translatePhrase: "الخاصية دي غير متاحة",
   codeError: "تواصل مع المسؤول لحل مشكلتك\nhttps://www.facebook.com/ebram55",
+  pronounceAny: "نعم، قم بكتابة أي كلمة للبحث",
 };
 
 // The intents the matcher can return (the caller enters each one).
@@ -106,7 +110,10 @@ export const FAQ_INTENTS = [
   "codeError",
   "botinfo",
   "download",
+  "donate",
   "translatePhrase",
+  "pronounceAny",
+  "pronounceWord",
 ];
 
 // ---------------------------------------------------------------------------
@@ -225,6 +232,9 @@ const EDIT1_LATIN_WORDS = new Set([
   // 4 Dec 2026): one-letter slips («orla», «cdoe», «exma») still hit.
   "oral", "quiz", "exam", "exams", "examination", "examen", "epreuve",
   "wrong", "invalid", "error", "incorrect", "erreur", "falsch", "fehler",
+  // Donate key words (user order 10 Dec 2026): one-letter slips
+  // («donat», «doante») still hit.
+  "donate", "donation",
 ]);
 
 // Typo-tolerant key-word check: exact, repeat-collapsed, or (Latin
@@ -361,9 +371,11 @@ export function translateContentWords(value) {
 // dictionary-search it (same return-the-word pattern as
 // translateOneWord). Fires only when the framing pattern is present —
 // the tokens contain «معني», or they contain both «اعرف» and «كلمه»,
-// or «يعني» with «كلمه» or «اعرف» — and exactly one content word
-// remains; 0 or 2+ content words → null (fall through, other intents
-// unchanged). The «اعرف» + «كلمه» pair matters: «عايز اعرف الكود» (no
+// or «يعني» with «كلمه» or «اعرف», or «يعني» with «ايه» («يعني ايه
+// X» / «X يعني ايه») — and exactly one content word remains; 0 or 2+
+// content words → null (fall through, other intents unchanged). A
+// feature word («الكود», «تعلم», «البوت» ...) is never the content
+// word (MEANING_SKIP below): it is left for the intents. The «اعرف» + «كلمه» pair matters: «عايز اعرف الكود» (no
 // «كلمه») must still reach the get-code intent.
 // ---------------------------------------------------------------------------
 const MEANING_FRAMING = new Set([
@@ -378,6 +390,32 @@ const MEANING_FRAMING = new Set([
   "ايه",
 ]);
 
+// Feature words are never a word to look up the meaning of: «يعني
+// ايه الكود» / «ايه معنى الكود» ask about the code feature, not the
+// dictionary word «كود» — the extractor returns null and the intents
+// below decide. Checked against the ال-stripped form («الكود» →
+// «كود»), the same way tokenSet/hasKeyWord match.
+const MEANING_SKIP = new Set([
+  "تعلم", "اتعلم", "دروس", "درس", "كود", "كودي", "شهاده", "قبطي",
+  "learn", "learning", "lesson", "lessons", "level", "levels",
+  "lernen", "apprendre", "code", "codes", "certificate", "certificates",
+  "zertifikat", "certificat", "app", "application", "download", "bot",
+  "name", "namen", "nom", "coptic", "koptisch", "copte",
+  "translate", "translation", "ubersetzung", "traduction",
+  "keyboard", "lecon", "lektion", "cours", "kurs",
+  "بوت", "تطبيق", "برنامج", "اسم", "امتحان", "ترجم", "ترجمه", "مستوي", "كيبورد",
+]);
+
+function isMeaningSkipWord(word) {
+  const collapsed = collapseRepeats(word);
+  return (
+    MEANING_SKIP.has(word) ||
+    MEANING_SKIP.has(strippedToken(word)) ||
+    MEANING_SKIP.has(collapsed) ||
+    MEANING_SKIP.has(strippedToken(collapsed))
+  );
+}
+
 function extractMeaningWord(tokens) {
   const hasMeaning = tokens.includes("معني");
   const hasKnowWord = tokens.includes("اعرف") && tokens.includes("كلمه");
@@ -386,9 +424,16 @@ function extractMeaningWord(tokens) {
   // neither, so it still falls through untouched).
   const hasYaniWord =
     tokens.includes("يعني") && (tokens.includes("كلمه") || tokens.includes("اعرف"));
-  if (!hasMeaning && !hasKnowWord && !hasYaniWord) return extractMeaningWordLatin(tokens);
+  // «يعني ايه X» / «X يعني ايه»: «يعني» + «ايه» alone frame the
+  // question — exactly one content word is the word to look up; a
+  // feature word is left for the intents (MEANING_SKIP above).
+  const hasYaniEh = tokens.includes("يعني") && tokens.includes("ايه");
+  if (!hasMeaning && !hasKnowWord && !hasYaniWord && !hasYaniEh) return extractMeaningWordLatin(tokens);
   const content = tokens.filter((t) => !MEANING_FRAMING.has(t));
-  return content.length === 1 ? content[0] : null;
+  if (content.length !== 1) return null;
+  const word = content[0];
+  if (isMeaningSkipWord(word)) return null;
+  return word;
 }
 
 // Latin: «what does X mean» / «what is the meaning of X» /
@@ -819,7 +864,23 @@ function matchBotinfo(tokens, normalized) {
     hasPhrase(normalized, "ايه اللي بتعمله") ||
     hasPhrase(normalized, "تعمل ايه") ||
     hasPhrase(normalized, "تقدر تعمله") ||
-    hasPhrase(normalized, "وظيفتك ايه")
+    hasPhrase(normalized, "وظيفتك ايه") ||
+    // «اشرح البوت» asks what the bot is / does (Telegram parity):
+    // «اشرح البوت دا/ده», «اشرحلي البوت», «شرح البوت», «عايز شرح
+    // البوت», «البوت ده ايه», «ايه البوت ده», «عايز شرح للبوت».
+    hasPhrase(normalized, "اشرح البوت") ||
+    hasPhrase(normalized, "اشرح البوت دا") ||
+    hasPhrase(normalized, "اشرح البوت ده") ||
+    hasPhrase(normalized, "اشرحلي البوت") ||
+    hasPhrase(normalized, "اشرحلي البوت ده") ||
+    hasPhrase(normalized, "اشرح لي البوت") ||
+    hasPhrase(normalized, "اشرح للبوت") ||
+    hasPhrase(normalized, "شرح البوت") ||
+    hasPhrase(normalized, "شرح للبوت") ||
+    hasPhrase(normalized, "عايز شرح البوت") ||
+    hasPhrase(normalized, "عايز شرح للبوت") ||
+    hasPhrase(normalized, "البوت ده ايه") ||
+    hasPhrase(normalized, "ايه البوت ده")
   ) return true;
   const set = tokenSet(tokens);
   if (set.has("بوت") && (set.has("شخص") || set.has("انسان") || set.has("ولا"))) return true;
@@ -841,6 +902,18 @@ function matchBotinfo(tokens, normalized) {
   // never match.
   if (set.has("سوال") || set.has("اسيله")) return true;
   if (set.has("بوت") && tokens.some((t) => t.includes("يرد"))) return true;
+  // «اشرح البوت» / «اشرحلي البوت» / «شرح البوت»: an explain verb +
+  // «بوت» is a bot-info ask. «اشرحلي كلمة سلام» has no «بوت»
+  // token, so it never matches here.
+  if (
+    set.has("بوت") &&
+    tokens.some((t) => {
+      const s = collapseRepeats(strippedToken(t));
+      return s.startsWith("اشرح") || s === "شرح";
+    })
+  ) return true;
+  // «يعني ايه البوت»: «يعني» + «بوت» asks what the bot is.
+  if (set.has("بوت") && set.has("يعني")) return true;
   // Latin phrases: «what can you do» / «are you a bot or a person» /
   // «was kannst du» / «bist du ein Bot oder ein Mensch» /
   // «que peux-tu faire» / «es-tu un robot ou une personne».
@@ -852,6 +925,9 @@ function matchBotinfo(tokens, normalized) {
     hasPhrase(normalized, "are you human") ||
     hasPhrase(normalized, "who are you") ||
     hasPhrase(normalized, "what is your name") ||
+    hasPhrase(normalized, "explain this bot") ||
+    hasPhrase(normalized, "explain the bot") ||
+    hasPhrase(normalized, "what is this bot") ||
     hasPhrase(normalized, "was kannst du") ||
     hasPhrase(normalized, "was machst du") ||
     hasPhrase(normalized, "wer bist du") ||
@@ -966,6 +1042,40 @@ const DOWNLOAD_APPS_LATIN = [
   "app", "application", "anwendung", "programm", "program",
   "android", "iphone", "ios", "windows", "mac", "linux",
 ];
+
+// /donate (user order 10 Dec 2026): the student wants to donate /
+// support the dictionary — «تبرع», «عايز اتبرع», «ازاي اتبرع»,
+// «أنا عايز أتبرع», «أنا عايزة أتبرع» (matched by the تبرع stem),
+// «ادعم القاموس», «ساهم في القاموس», "donate", "how can I donate",
+// "i want to donate", "support the dictionary".
+function matchDonate(tokens, normalized) {
+  const set = tokenSet(tokens);
+  // Arabic: the تبرع stem in any form — «تبرع», «التبرع», «اتبرع»,
+  // «اتبرعي», «تبرعات», fused «عايزاتبرع». The stem alone is
+  // unambiguous: it is the verb "to donate", never a feature name.
+  if (tokens.some((t) => strippedToken(t).includes("تبرع"))) return true;
+  // «ادعم القاموس» / «عايز ادعم القاموس» / «ساهم في القاموس»: a
+  // support/contribute verb + the dictionary. The القاموس guard keeps
+  // a bare «ادعم» / «ساهم» (any cause) from matching.
+  const hasDictionary = tokens.some((t) => strippedToken(t) === "قاموس");
+  if (
+    hasDictionary &&
+    tokens.some((t) => {
+      const s = strippedToken(t);
+      return s.includes("دعم") || s.includes("ساهم");
+    })
+  ) return true;
+  // Latin: «donate» / «donation» in any phrasing ("how can I donate",
+  // "i want to donate"), or «support» + the dictionary ("support the
+  // dictionary"). A bare "donate" is the single-token exception in
+  // matchFaq below — this matcher needs 2+ tokens.
+  if (hasKeyWord(set, "donate") || hasKeyWord(set, "donation")) return true;
+  if (
+    hasKeyWord(set, "support") &&
+    (hasKeyWord(set, "dictionary") || hasKeyWord(set, "coptic"))
+  ) return true;
+  return false;
+}
 
 function matchCertificate(tokens) {
   const set = tokenSet(tokens);
@@ -1167,6 +1277,10 @@ const LATIN_NAME_WORDS = ["name", "nom", "namen"];
 const NAME_NEED_VERBS = new Set([
   "عايز", "عايزه", "عاوز", "عاوزه", "عايزين", "عاوزين",
   "محتاج", "محتاجه", "محتاجين", "ابعت", "ابعتلي", "هات", "هاتلي",
+  // Write verbs: «اكتبلي اسم مينا» / «اكتب اسم روماني صفوت» is a name
+  // ask too (user 8 Dec 2026 — same as Telegram/WhatsApp). The
+  // thing-name guardrail in matchName still blocks «اكتبلي اسم الدرس».
+  "اكتب", "اكتبلي", "اكتبي",
   // Dialects: «بدي اسمي», «اريد اسمي», «ابغي اسمي», «بغيت اسمي».
   "بدي", "اريد", "ابغي", "ابغى", "بغيت",
   "need", "needs", "want", "wants", "give", "send",
@@ -1174,9 +1288,10 @@ const NAME_NEED_VERBS = new Set([
   "veux", "veut", "besoin", "voudrais", "donne", "donnez", "envoie", "envoyez",
 ]);
 
-// Substring forms for fused tokens («عايزاسمي»).
+// Substring forms for fused tokens («عايزاسمي», «اكتبلياسمي»).
 const NAME_NEED_SUBSTR = [
   "عايز", "عاوز", "محتاج", "ابعت", "هات", "بدي", "اريد", "ابغي", "بغيت",
+  "اكتب",
 ];
 const NON_PERSON_SUBSTR = [
   "درس", "كتاب", "مستو", "تطبيق", "برنامج", "بوت", "شهاد",
@@ -1222,15 +1337,110 @@ function isFusedIntentToken(token) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Pronounce ANY word (user order Dec 2026): «انطقلي اي كلمه» /
+// "pronounce any word" / «irgendein Wort» / «n'importe quel mot» —
+// the student asks the bot to pronounce ANY word, naming none. The
+// reply is a direct answer («نعم، قم بكتابة أي كلمة للبحث»): the bot
+// cannot pronounce a word it was not given. Runs BEFORE learning in
+// matchFaq: the pronounce verb («انطق»/«نطق»/pronounce) would
+// otherwise reach the learning intent. A specific named word
+// («انطقلي اي كلمه سلام», «ايه نطق كلمه سلام») is NOT this intent:
+// the extra word blocks it, and the extractor below sends it to the
+// dictionary instead. «ازاي انطق حرف الالف» stays learning: no
+// «اي» + «كلمه» pair. «ايه» is framing only — it is NOT «اي» (the
+// any-marker), so «ايه نطق كلمه سلام» never matches here either.
+// ---------------------------------------------------------------------------
+
+// A pronounce verb, in any language (tokens are already normalized:
+// ة → ه, أ/إ → ا, Latin lowercased and de-accented).
+function isPronounceVerbToken(token) {
+  // Arabic: انطق / انطقلي / تنطقلي / نطق (+ suffixed forms).
+  if (token === "انطق" || token.startsWith("انطق") ||
+      token === "نطق" || token.startsWith("نطق") ||
+      token.startsWith("تنطق")) return true;
+  // English: pronounce / say.
+  if (token.startsWith("pronounc") || token === "say" || token === "says") return true;
+  // German: sprich / sprechen / sagen / aussprechen.
+  if (token.startsWith("sprich") || token.startsWith("sprech") ||
+      token === "sagen" || token === "sag" || token.startsWith("aussprech")) return true;
+  // French: prononcer / dire.
+  if (token.startsWith("prononc") || token === "dis" || token === "dire" || token === "dit") return true;
+  return false;
+}
+
+// The "any" marker, per language: اي / any / irgendein / importe
+// («n'importe quel mot» — the marker is «importe»).
+const PRONOUNCE_ANY_MARKERS = new Set(["اي", "any", "irgendein", "importe"]);
+// The word "word", per language: كلمه / word / Wort / mot.
+const PRONOUNCE_ANY_WORDS = new Set(["كلمه", "word", "wort", "mot"]);
+
+// Framing words ONLY — anything else is a content word and blocks
+// the match (the user-specified list, tokenized: «من فضلك» is من +
+// فضلك, «لو سمحت» is لو + سمحت, «انطق لي» is انطق + لي). «ايه» is
+// framing, never the any-marker. French idiom pieces for «n'importe
+// quel mot» («n» + «importe» + «quel») and «s'il vous plaît».
+const PRONOUNCE_ANY_FRAMING = new Set([
+  "قبطي", "بالعربي", "ممكن", "من", "فضلك", "لو", "سمحت", "لي", "يا", "بوت",
+  "عايز", "عايزه", "عاوز", "عاوزه", "ازاي", "ايه",
+  "please", "bitte", "coptic", "a",
+  "n", "quel", "sil", "vous", "plait",
+]);
+
+function matchPronounceAny(tokens) {
+  const hasAnyMarker = tokens.some((t) => PRONOUNCE_ANY_MARKERS.has(t));
+  const hasWordWord = tokens.some((t) => PRONOUNCE_ANY_WORDS.has(t));
+  if (!hasAnyMarker || !hasWordWord) return false;
+  // German/French name the marker + word with no verb in the ordered
+  // trigger («irgendein Wort», «n'importe quel mot»); Arabic/English
+  // need the pronounce verb.
+  const hasVerb = tokens.some(isPronounceVerbToken);
+  const hasGermanFrenchMarker = tokens.includes("irgendein") || tokens.includes("importe");
+  if (!hasVerb && !hasGermanFrenchMarker) return false;
+  // NO extra content word: every token must be the verb, the marker,
+  // the word-word, or an allowed framing word.
+  return tokens.every((t) =>
+    isPronounceVerbToken(t) ||
+    PRONOUNCE_ANY_MARKERS.has(t) ||
+    PRONOUNCE_ANY_WORDS.has(t) ||
+    PRONOUNCE_ANY_FRAMING.has(t));
+}
+
+// A SPECIFIC word to pronounce: «ايه نطق كلمه سلام» / «انطقلي اي
+// كلمه سلام» / "pronounce the word سلام" — the student names the
+// word, so it is a dictionary search for THAT word (same
+// return-the-word pattern as translateOneWord/meaningWord), never
+// pronounceAny and never learning. Runs right after pronounceAny:
+// pronounceAny already excluded the no-extra-word case, so exactly
+// one content word here is the word to look up; 0 or 2+ → null (fall
+// through, other intents unchanged). A feature word («الكود»,
+// «الشهاده» ...) is never the word to look up: it is left for the
+// intents (same guard as the meaning extractor).
+function extractPronounceWord(tokens) {
+  const hasVerb = tokens.some(isPronounceVerbToken);
+  const hasWordWord = tokens.some((t) => PRONOUNCE_ANY_WORDS.has(t));
+  if (!hasVerb || !hasWordWord) return null;
+  const extra = tokens.filter((t) =>
+    !isPronounceVerbToken(t) &&
+    !PRONOUNCE_ANY_MARKERS.has(t) &&
+    !PRONOUNCE_ANY_WORDS.has(t) &&
+    !PRONOUNCE_ANY_FRAMING.has(t));
+  if (extra.length !== 1) return null;
+  const word = extra[0];
+  if (isMeaningSkipWord(word)) return null;
+  return word;
+}
+
 // Match one FAQ intent for a message. Returns { intent } — the caller
 // ENTERS that flow — or { intent: "name", name } when the message
 // carries the name to convert (null when it carries none), or
-// { intent: "translatePhrase" | "codeError", answer } (a direct reply:
-// the unavailable-feature answer, or the user's exact code-error
-// words + his Facebook page link), or
-// { intent: "translateOneWord" | "meaningWord", word } (no answer — the
-// caller searches the word), or null (fall through to the normal
-// dictionary search).
+// { intent: "translatePhrase" | "codeError" | "pronounceAny", answer }
+// (a direct reply: the unavailable-feature answer, the user's exact
+// code-error words + his Facebook page link, or the pronounce-any
+// reply «نعم، قم بكتابة أي كلمة للبحث»), or
+// { intent: "translateOneWord" | "meaningWord" | "pronounceWord", word }
+// (no answer — the caller searches the word), or null (fall through to
+// the normal dictionary search).
 // No keyboard intent here at all (Telegram-only): keyboard
 // questions return null, never a pointer to a button Messenger
 // does not have.
@@ -1286,6 +1496,17 @@ export function matchFaq(value) {
       if (q) return { intent: q };
     }
   }
+  // /donate (user order 10 Dec 2026): bare «تبرع» / "donate" IS the
+  // donate ask, not a dictionary lookup — the user listed both as
+  // triggers. The single-token guardrail below stays for every other
+  // word (a bare «سلام» or "grace" is still a lookup). Deliberate
+  // exception: «تبرع» with diacritics («تبرُّع») sits in two
+  // dictionary meanings, so without this it would search instead of
+  // answering — and "donate" is an English meaning of three records.
+  if (tokens.length === 1) {
+    const only = strippedToken(tokens[0]);
+    if (only.includes("تبرع") || tokens[0] === "donate") return { intent: "donate" };
+  }
   // GUARDRAIL: a bare single word could be a dictionary lookup —
   // unless it is a fused token («عايزاتعلم»): the intent word rides
   // inside a longer token, so it is not a bare word at all, and the
@@ -1310,9 +1531,16 @@ export function matchFaq(value) {
   // is oral, not written.
   if (matchOralQuiz(tokens, normalized)) return { intent: "oralQuiz" };
   if (matchElectronicExam(tokens, normalized)) return { intent: "electronicExam" };
+  // Pronounce ANY word — before learning: the pronounce verb would
+  // otherwise reach the learning intent. A specific named word is
+  // extracted for the dictionary search right after it.
+  if (matchPronounceAny(tokens)) return { intent: "pronounceAny", answer: FAQ_ANSWERS.pronounceAny };
+  const pronounceWord = extractPronounceWord(tokens);
+  if (pronounceWord) return { intent: "pronounceWord", word: pronounceWord };
   if (matchLearning(tokens, normalized)) return { intent: "learning" };
   if (matchBotinfo(tokens, normalized)) return { intent: "botinfo" };
   if (matchDownload(tokens, normalized)) return { intent: "download" };
+  if (matchDonate(tokens, normalized)) return { intent: "donate" };
   return null;
 }
 

@@ -304,6 +304,28 @@ export async function storeCodeRegistryEntry(registryKey, name, code, opts = {})
   return Boolean(data?.ok);
 }
 
+// POST /donate-hit {platform, event, code?, name?, ts?} → true on
+// {ok:true}. /donate usage tracking (10 Dec 2026, user-approved):
+// one hit per /donate reply, logged centrally in the Telegram
+// Worker's UserStore DO so the 15-min digest can count usage across
+// platforms. Same client as the registry calls above (same base URL,
+// same Bearer secret, same service-binding fetchImpl, same fail-open
+// contract): any error, timeout, non-2xx or unparsable body returns
+// false, never throws — a logging failure must never break or delay
+// the donate reply. `code`/`name` are the student's own code/name
+// when known, omitted otherwise; no PSID is ever sent.
+export const DONATE_HIT_PATH = "/donate-hit";
+export async function logDonateHit({ code, name, ts } = {}, opts = {}) {
+  const body = { platform: "messenger", event: "donate_command" };
+  const cleanCode = String(code ?? "").trim();
+  const cleanName = String(name ?? "").trim();
+  if (cleanCode) body.code = cleanCode;
+  if (cleanName) body.name = cleanName;
+  if (Number.isFinite(ts)) body.ts = ts;
+  const data = await registryCall("POST", DONATE_HIT_PATH, { ...opts, body });
+  return Boolean(data?.ok);
+}
+
 // DELETE /getcode-registry?phone=<key> → true on {ok:true}.
 // Idempotent (deleting a missing entry still answers ok). Never throws.
 export async function deleteCodeRegistryEntry(registryKey, opts = {}) {

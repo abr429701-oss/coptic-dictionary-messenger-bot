@@ -13,6 +13,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
+import { FIRST_TIME_TEXT } from "../src/messenger-core.js";
+import { DONATE_TEXT } from "../src/messenger-parity.js";
 
 const BOTCAKE_SECRET = "test-botcake-secret";
 const PAGE_TOKEN = "test-page-token";
@@ -119,4 +121,73 @@ test("existing named user: plain reply goes direct once, envelope cleared", asyn
   const direct = directTextSends(calls);
   assert.equal(direct.length, 1, "exactly one direct text send, no double");
   assert.ok(direct[0].body.message.text.length > 0, "direct send carries the reply");
+});
+
+// The name gate must never register a question/intent as a name: a
+// user still awaitingName who asks about the bot gets the answer AND
+// the name prompt, and stays awaitingName.
+test("name gate: a bot-info question is answered, not registered as a name", async () => {
+  const kv = fakeKv();
+  kv.store.set(`user:msgr:${NEW_PSID}`, { awaitingName: true });
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: NEW_PSID, text: "اشرح البوت دا" }, kv, calls);
+  const direct = directTextSends(calls);
+  const joined = direct.map((c) => c.body.message.text).join("\n");
+  assert.match(joined, /القائمة/u, "the main menu (bot-info answer) is sent directly");
+  assert.ok(joined.includes(FIRST_TIME_TEXT), "the name prompt is still attached");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send");
+  const record = kv.store.get(`user:msgr:${NEW_PSID}`);
+  assert.equal(record?.awaitingName, true, "still awaitingName");
+  assert.equal(record?.name, undefined, "no name registered");
+});
+
+test("name gate: a meaning question searches the word, not the name", async () => {
+  const kv = fakeKv();
+  kv.store.set(`user:msgr:${NEW_PSID}`, { awaitingName: true });
+  const calls = [];
+  // «يعني ايه مريم» is a list search (no exact match). The seeded
+  // user has no search history, so this is their first-ever turn and
+  // the first-ever direct send delivers the reply (envelope cleared).
+  const { envelope } = await postBotcake({ psid: NEW_PSID, text: "يعني ايه مريم" }, kv, calls);
+  const direct = directTextSends(calls);
+  const joined = direct.map((c) => c.body.message.text).join("\n");
+  assert.match(joined, /اختر/u, "the word list (meaning answer) is sent");
+  assert.ok(joined.includes(FIRST_TIME_TEXT), "the name prompt is still attached");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send");
+  const record = kv.store.get(`user:msgr:${NEW_PSID}`);
+  assert.equal(record?.awaitingName, true, "still awaitingName");
+  assert.equal(record?.name, undefined, "no name registered");
+});
+
+test("name gate: a get-code question enters the flow, not the name", async () => {
+  const kv = fakeKv();
+  kv.store.set(`user:msgr:${NEW_PSID}`, { awaitingName: true });
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: NEW_PSID, text: "يعني ايه الكود" }, kv, calls);
+  const direct = directTextSends(calls);
+  const joined = direct.map((c) => c.body.message.text).join("\n");
+  assert.ok(joined.includes(FIRST_TIME_TEXT), "the name prompt is still attached");
+  assert.ok(direct.length >= 1, "the get-code reply is sent directly");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send");
+  const record = kv.store.get(`user:msgr:${NEW_PSID}`);
+  assert.equal(record?.awaitingName, true, "still awaitingName");
+  assert.equal(record?.name, undefined, "no name registered");
+});
+
+// /donate (10 Dec 2026): a donate ask while awaitingName is answered
+// with the donate text AND the name prompt — never registered as a
+// name — exactly like the other FAQ intents.
+test("name gate: a donate question is answered, not registered as a name", async () => {
+  const kv = fakeKv();
+  kv.store.set(`user:msgr:${NEW_PSID}`, { awaitingName: true });
+  const calls = [];
+  const { envelope } = await postBotcake({ psid: NEW_PSID, text: "عايز اتبرع" }, kv, calls);
+  const direct = directTextSends(calls);
+  assert.equal(direct.length, 2, "donate text + name prompt, two direct sends");
+  assert.equal(direct[0].body.message.text, DONATE_TEXT, "the donate text verbatim, whole");
+  assert.equal(direct[1].body.message.text, FIRST_TIME_TEXT, "the name prompt is still attached");
+  assert.equal(envelope.text, "", "envelope cleared after the direct send");
+  const record = kv.store.get(`user:msgr:${NEW_PSID}`);
+  assert.equal(record?.awaitingName, true, "still awaitingName");
+  assert.equal(record?.name, undefined, "no name registered");
 });

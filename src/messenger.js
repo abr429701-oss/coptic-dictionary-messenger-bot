@@ -35,6 +35,26 @@ export const MESSENGER_QUICK_REPLY_TITLE_MAX = 20; // Meta's limit, in character
 // one file — the transport sends exactly one audio message per turn.
 export const MESSENGER_VOICE_REPEATS = 3;
 export const MESSENGER_VOICE_REPEAT_GAP_MS = 700;
+// Welcome how-to voice note (10 Dec 2026, user order): the 42s
+// Egyptian-Arabic how-to note (ElevenLabs Sattar voice) a brand-new
+// user hears on their very first message, BEFORE any other reply.
+// R2 key `welcome-voice.ogg` in bucket `coptic-lessons` (public URL
+// below); re-uploading a new take to the same key needs no code
+// change. v4 take 2 is live (41.5s, 172,721 bytes — the dictionary
+// name is pronounced «كيمي», Kimi); the v3 takes are STALE (they say
+// «خيمي») — do not use them. Sent once, as-is (repeats=1: the
+// narration is never repeated inside the file, unlike a word voice).
+export const WELCOME_VOICE_URL = "https://pub-e39b5be260724e0ea1bbf6a7db089987.r2.dev/welcome-voice.ogg";
+// Welcome how-to video (11 Dec 2026, user order, phase 2 of the
+// welcome-video project): the approved v2 how-to video a brand-new
+// user watches on their VERY FIRST message, AFTER the welcome voice
+// and BEFORE the name prompt (voice → video → name prompt). Same
+// public R2 bucket as the voice; Meta fetches it by URL (the
+// lesson-video send path), so the Worker never downloads it.
+// 720x1280, 100.64s. Sent once, alongside the voice, only when the
+// plan carries welcomeVideoUrl (tagged by withWelcomeVoice in
+// src/index.js, same gating as the voice).
+export const HOWTO_VIDEO_URL = "https://pub-e39b5be260724e0ea1bbf6a7db089987.r2.dev/howto-video.mp4";
 // A send slower than this gets ONE warn line (diagnosis, not noise): the
 // user reports the voice arriving very late, and a slow audio send is
 // Meta fetching the file from GitHub raw on every send.
@@ -443,9 +463,13 @@ export async function sendWordVoice(env, senderId, voiceUrl, fetchImpl = globalT
 // video arrives as text + attachment, and the live monitor logs it as
 // kind "media" with the caption as its text.
 // Send order per plan: typing_on first (the user sees "يكتب..." while the
-// plan is computed), then attachments (lesson media by URL), then a
-// photo upload, then the texts in order, then the voice — exactly one
-// audio message, the word repeated 3× inside one OGG (text before voice,
+// plan is computed), then the welcome voice when the plan carries one
+// (plan.welcomeVoiceUrl — a brand-new user's first message, 10 Dec 2026:
+// the voice goes FIRST, before anything else), then the welcome how-to
+// video when the plan carries one (plan.welcomeVideoUrl, 11 Dec 2026:
+// voice → video → name prompt), then attachments (lesson
+// media by URL), then a photo upload, then the texts in order, then the
+// voice — exactly one audio message, the word repeated 3× inside one OGG (text before voice,
 // the WhatsApp port's proven order; the 3× repeat is Telegram's rule,
 // where one repeated OGG plays 3×). A failed voice send never blocks
 // anything else. The last
@@ -500,6 +524,33 @@ export async function handleMessengerMessaging(env, event, planFor, fetchImpl = 
     return false;
   }
   let sent = false;
+  // Welcome how-to voice (10 Dec 2026): a brand-new user's first
+  // message gets the voice FIRST, before any other reply — the brain
+  // tags the plan with welcomeVoiceUrl (src/index.js) and the
+  // transport sends it here, ahead of attachments/texts, exactly
+  // once (repeats=1: the 42s narration rides as-is, never repeated).
+  // The how-to video (11 Dec 2026, phase 2) follows it immediately
+  // (plan.welcomeVideoUrl, sent in the block below), so the order is
+  // voice → video → name prompt. A failed send never blocks the rest of the turn.
+  if (plan.welcomeVoiceUrl) {
+    const result = await sendWordVoice(env, senderId, plan.welcomeVoiceUrl, fetchImpl, 1);
+    if (result.ok) sent = true;
+  }
+  // Welcome how-to video (11 Dec 2026, phase 2): right after the
+  // welcome voice, before the name prompt / any other reply — the
+  // lesson-video send path (a video attachment by public URL, Meta
+  // fetches it). A failed send never blocks the rest of the turn:
+  // the name prompt below still goes out, so a new user is never
+  // stranded with no next step.
+  if (plan.welcomeVideoUrl) {
+    try {
+      const result = await sendMessengerMessage(env, senderId, messengerAttachmentMessage("video", plan.welcomeVideoUrl), fetchImpl);
+      if (result.ok) sent = true;
+      else console.error("Messenger welcome video send failed", result.error ?? "unknown");
+    } catch (error) {
+      console.error("Messenger welcome video send failed", error instanceof Error ? error.message : "unknown");
+    }
+  }
   for (const attachment of plan.attachments ?? []) {
     if (!attachment?.url) continue;
     const result = await sendMessengerMessage(env, senderId, messengerAttachmentMessage(attachment.type ?? "image", attachment.url), fetchImpl);

@@ -643,7 +643,8 @@ export function localDictionaryCandidates(word, limit = 8) {
   return { ok: candidates.length > 0, candidates, exactCount: exact.length };
 }
 
-export const CODE_SHEET_CACHE_TTL_MS = 60 * 1000;
+// 5 minutes since 11 Dec 2026 (user order: fewer sheet reads, less 429).
+export const CODE_SHEET_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export let codeSheetCache = null;
 

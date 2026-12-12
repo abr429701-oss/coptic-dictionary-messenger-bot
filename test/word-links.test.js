@@ -1,14 +1,15 @@
 // /links is the 12-link list only (user correction 4 Dec 2026),
-// /share is the v3 announcement + poster; word share links, and
-// word_<id> deep links — POST /botcake round-trips (the live Botcake
-// path), plus the /menu wiring for /links. No live network: the Send
-// API (typing indicator) is stubbed, the DO store is the same in-memory
-// UserStore fake messenger.test.js uses.
+// /share is the v3 announcement + poster; word_<id> deep links — POST
+// /botcake round-trips (the live Botcake path), plus the /menu wiring
+// for /links. The word share line was removed 9 Dec 2026 by user order
+// (no share link on word cards); word_<id> links still open the word.
+// No live network: the Send API (typing indicator) is stubbed, the DO
+// store is the same in-memory UserStore fake messenger.test.js uses.
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker, { UserStore } from "../src/index.js";
 import { MESSENGER_SEND_URL } from "../src/messenger.js";
-import { SHARE_CLOSING_TEXT, LINKS_TEXT } from "../src/messenger-parity.js";
+import { SHARE_CLOSING_TEXT, LINKS_TEXT, DONATE_TEXT } from "../src/messenger-parity.js";
 import records from "../data/dictionary.json" with { type: "json" };
 
 const BOTCAKE_SECRET = "test-botcake-secret";
@@ -17,7 +18,6 @@ const SENDER_ID = "987654321";
 // ⲁⲅⲁⲡⲏⲧⲟⲥ has 4 meaning parts (حبيب، محبوب، مُحب، عزيز) — the
 // multi-meaning word the «معنى آخر» test in messenger.test.js uses.
 const AGAPETOS_ID = 25374;
-const AGAPETOS_SHARE = `🔗 شارك الكلمة: https://m.me/Copticdictionary?ref=word_${AGAPETOS_ID}`;
 const NO_RESULT_TEXT = "لا توجد نتائج حالياً لهذه الكلمة.";
 
 function botcakeEnv() {
@@ -169,6 +169,28 @@ test("/links sends the 12-link list only: all 12 links, no announcement, no post
   assert.ok(!allDirect.includes("Ebram Merzik"), "no announcement signature on /links");
 });
 
+test("/donate sends the donate text whole in one direct message, envelope cleared", async () => {
+  // Registered user with a page token, like the /links test: the
+  // donateReply direct-send block needs the token to land (and clear
+  // the envelope). Two lines fit one Messenger bubble — the test
+  // would catch a regression to the envelope as a mismatch.
+  const envOverride = { ...registeredBotcakeEnv(), MESSENGER_PAGE_TOKEN: "test-page-token" };
+  const result = await postBotcakeRecorded({ psid: SENDER_ID, text: "/donate" }, envOverride);
+  assert.equal(result.envelope.text, "", "envelope text cleared after direct send");
+  assert.equal(result.envelope.text2, "", "envelope text2 cleared");
+  assert.equal(result.envelope.text3, "", "envelope text3 cleared");
+  assert.equal(result.envelope.has_text, "no");
+  const texts = result.calls.filter((c) => c.url === MESSENGER_SEND_URL && typeof c.body?.message?.text === "string");
+  assert.equal(texts.length, 1, "exactly one direct text send — the donate text is never split");
+  assert.equal(texts[0].body.message.text, DONATE_TEXT, "the donate text verbatim, whole, unsplit");
+  assert.ok(texts[0].body.message.text.includes("https://copticdictionry.neocities.org/donate"), "donate link is the Neocities donations page");
+  assert.ok(!texts[0].body.message.text.includes("github.io/coptic-dictionary-web/donate"), "old GitHub Pages donate link is gone");
+  assert.ok(!texts[0].body.message.text.includes("…"), "no envelope truncation marker");
+  const last = texts[0].body.message;
+  assert.equal(last.quick_replies?.length, 5, "five fixed nav buttons on the donate message");
+  assert.deepEqual(last.quick_replies.map((q) => q.title), ["البداية", "تعلّم", "القائمة", "كلمة عشوائية", "تواصل معنا"]);
+});
+
 test("/menu lists روابط القاموس, and picking it (number 6 or payload) runs the /links flow", async () => {
   // Same token note as the /links test above: the links flow's direct
   // sends need a page token to land (and clear the envelope).
@@ -183,17 +205,17 @@ test("/menu lists روابط القاموس, and picking it (number 6 or payload
   assertLinksFlow(byPayload);
 });
 
-test("a word card carries the share line with its m.me ref link", async () => {
+test("a word card carries no share line (removed 9 Dec 2026)", async () => {
   const envOverride = registeredBotcakeEnv();
   await postBotcake({ psid: SENDER_ID, text: "ⲁⲅⲁⲡⲏ" }, envOverride);
   const pick = await postBotcake({ psid: SENDER_ID, text: "2" }, envOverride);
   const first = envelopeText(pick);
   assert.ok(first.includes("حبيب"), "first card shows the first meaning");
-  assert.ok(first.includes(AGAPETOS_SHARE), "initial card carries the share line");
-  // Stepped-meaning card: same word, same share line.
+  assert.ok(!first.includes("شارك الكلمة"), "initial card carries no share line");
+  // Stepped-meaning card: same word, still no share line.
   const second = envelopeText(await postBotcake({ psid: SENDER_ID, text: "معنى آخر" }, envOverride));
   assert.ok(second.includes("محبوب"), "second step shows the second meaning");
-  assert.ok(second.includes(AGAPETOS_SHARE), "stepped card carries the same share line");
+  assert.ok(!second.includes("شارك الكلمة"), "stepped card carries no share line");
 });
 
 test("text word_<id> opens that word's card directly", async () => {
@@ -202,7 +224,7 @@ test("text word_<id> opens that word's card directly", async () => {
   assert.equal(envelope.text, "", "envelope cleared after direct send");
   assert.ok(text.includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "card shows the word's Coptic headword");
   assert.ok(text.includes("حبيب"), "card shows the first meaning");
-  assert.ok(text.includes(AGAPETOS_SHARE), "deep-linked card carries the share line");
+  assert.ok(!text.includes("شارك الكلمة"), "deep-linked card carries no share line");
 });
 
 test("text word_<id>_<lang> renders the card in that language", async () => {
@@ -211,7 +233,7 @@ test("text word_<id>_<lang> renders the card in that language", async () => {
   assert.equal(envelope.text, "", "envelope cleared after direct send");
   assert.ok(text.includes("beloved"), "English card shows the English translation");
   assert.ok(text.includes("Word:"), "English card uses English labels");
-  assert.ok(text.includes(AGAPETOS_SHARE), "language card carries the share line");
+  assert.ok(!text.includes("شارك الكلمة"), "language card carries no share line");
 });
 
 test("payload word_<id> opens that word's card directly", async () => {
@@ -219,7 +241,7 @@ test("payload word_<id> opens that word's card directly", async () => {
   const text = deliveredText(calls);
   assert.equal(envelope.text, "", "envelope cleared after direct send");
   assert.ok(text.includes("ⲁⲅⲁⲡⲏⲧⲟⲥ"), "payload card shows the word's Coptic headword");
-  assert.ok(text.includes(AGAPETOS_SHARE), "payload card carries the share line");
+  assert.ok(!text.includes("شارك الكلمة"), "payload card carries no share line");
 });
 
 test("word_<unknown id> answers with the standard no-result text", async () => {

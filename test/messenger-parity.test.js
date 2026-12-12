@@ -22,6 +22,8 @@ import {
   sharePlan,
   linksPlan,
   LINKS_TEXT,
+  donatePlan,
+  DONATE_TEXT,
   splitShareText,
   SHARE_TEXT,
   SHARE_POSTER_URL,
@@ -125,9 +127,9 @@ function makeParity(deps = {}) {
 test("admin audit covers all 332 Telegram commands exactly once, plus 3 Messenger extras", () => {
   const counts = adminAuditCounts();
   assert.equal(counts.total, 335);
-  assert.equal(counts.impl, 249);
+  assert.equal(counts.impl, 250);
   assert.equal(counts.dispatch, 12);
-  assert.equal(counts.na, 74);
+  assert.equal(counts.na, 73);
   const seen = new Set();
   for (const row of ADMIN_AUDIT) {
     assert.ok(!seen.has(row.command), `duplicate audit row: ${row.command}`);
@@ -162,6 +164,11 @@ test("admin audit statuses: Telegram-only, dispatch, and implemented samples", (
   assert.match(adminCommandStatus("lang").reason, /عربي فقط/u);
   assert.equal(adminCommandStatus("ban").status, "impl");
   assert.equal(adminCommandStatus("motd").status, "impl");
+  // /donate (10 Dec 2026): built in Messenger (donatePlan) — impl, not
+  // na — and ungated, so a student typing /donate reaches the text
+  // instead of the admin-only silence.
+  assert.equal(adminCommandStatus("donate").status, "impl", "donate is implemented on Messenger now");
+  assert.equal(adminCommandStatus("donation").status, "na", "donation (no slash command) stays na");
   assert.equal(adminCommandStatus("no-such-command"), null);
   assert.ok(!ADMIN_DISPATCH_COMMANDS.has("ban"), "ban must be gated, not dispatched");
 });
@@ -660,7 +667,7 @@ test("Arabic-Indic digits give the same result as Western digits (cert code, get
 });
 
 test("command displays: Arabic lines sit right (RLM), English/command lines sit left (LRM), no asterisks", () => {
-  assert.equal(directLine("الأوامر:"), "\u200Fالأوامر:");
+  assert.equal(directLine("اكتب الأمر باللغة الإنجليزية مع علامة / لاستدعاء طلبك:"), "\u200Fاكتب الأمر باللغة الإنجليزية مع علامة / لاستدعاء طلبك:");
   assert.equal(directLine("/learn — الدروس"), "\u200E/learn — الدروس");
   assert.equal(directLine("1. الأوامر الأساسية (16 أمر)"), "\u200F1. الأوامر الأساسية (16 أمر)");
   assert.equal(directLine("1. /start"), "\u200E1. /start");
@@ -797,6 +804,29 @@ test("/links returns the 12-link list only: verbatim, no announcement, no poster
   assert.ok(welcome.split("\n").some((l) => l === "\u200E/links — روابط القاموس"), "/start lists /links with the links label");
   const help = parityHelpText();
   assert.ok(help.split("\n").some((l) => l === "\u200E/links — روابط القاموس"), "/help lists /links with the links label");
+});
+
+// /donate (user order 10 Dec 2026, short reply; PHASE 2: standalone
+// donations page): the donate text verbatim — two lines only, the
+// short line + the standalone donations-page link. No payment details
+// in the bot's own text. One Messenger bubble. Rides its own
+// direct-send block (donateReply), never the envelope chunks.
+test("/donate returns the donate text verbatim, one bubble, direct-sent; /start lists it", async () => {
+  const parity = makeParity();
+  const plan = await parity.handleText(USER_PSID, "/donate");
+  assert.deepEqual(plan, donatePlan(), "/donate returns exactly the donate plan");
+  assert.equal(plan.donateReply, true, "/donate rides the Worker's direct send, like /links");
+  assert.equal(plan.attachments, undefined, "no poster on /donate");
+  assert.equal([...DONATE_TEXT].length, 88, "donate text is 88 chars");
+  assert.ok(DONATE_TEXT.length < 2000, "donate text fits one Messenger bubble");
+  assert.equal(DONATE_TEXT, `يمكنك التبرع للقاموس القبطي الناطق عن طريق:
+https://copticdictionry.neocities.org/donate`, "the donate text verbatim");
+  assert.ok(DONATE_TEXT.includes("https://copticdictionry.neocities.org/donate"), "donate link is the Neocities donations page");
+  assert.ok(!DONATE_TEXT.includes("github.io/coptic-dictionary-web/donate"), "old GitHub Pages donate link is gone");
+  assert.ok(!DONATE_TEXT.includes("ipn.eg"), "no payment link in the donate text");
+  assert.ok(!DONATE_TEXT.includes("ko-fi"), "no payment link in the donate text");
+  const welcome = parityWelcomeText();
+  assert.ok(welcome.split("\n").some((l) => l === "\u200E/donate — تبرع لدعم القاموس"), "/start lists /donate with the donate label");
 });
 
 // ---------------------------------------------------------------------------
